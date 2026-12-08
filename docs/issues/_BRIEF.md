@@ -8,6 +8,18 @@ LÆS KUN DISSE
 4. `design/reference/` — prototypen selv: 8 sider, `assets/gaffel.css`, `assets/gaffel.js`,
    `assets/gaffel-plate.js`, `assets/gaffel-timeline.js`
 
+LÆSEPLAN — læs i trin, ikke alt på én gang
+Materialet er ca. 530 KB tilsammen, så du skal ikke læsse det hele ind. Rækkefølgen er:
+
+1. `docs/HANDOFF.md` og `docs/issues/_TEMPLATE.md` helt (ca. 7 KB).
+2. `docs/kodefase-beslutninger.md` helt — det er den eneste fil hvor begrundelserne står.
+3. Per issue: kun den prototype-fil issuet porterer, plus de linjer i `assets/gaffel.css` og
+   `assets/gaffel.js` som filen refererer til. `assets/gaffel.css` er 86 KB og `assets/gaffel.js`
+   119 KB — læs dem i uddrag med `grep`, ikke fra ende til anden.
+4. `assets/gaffel-plate.js` og `assets/gaffel-timeline.js` (74 KB) kun for koketilstanden.
+
+Du skal ikke læse de sider du ikke skriver issues om.
+
 Læs prototypen, ikke en beskrivelse af den. Hvert issue skal kunne forsvares med en henvisning
 til en fil og en linje i `design/reference/`, og til et afsnit i `docs/HANDOFF.md`.
 
