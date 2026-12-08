@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Ugeoverblik</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="index" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main">
+  <!-- 1 · Hero: terracotta field, giant wordmark, three-line headline, tilted week card -->
+  <section class="hero field-inset on-dark intro" aria-labelledby="heroTitle">
+    <p class="vignette label" aria-hidden="true"><span data-bind="week">Uge 45</span> · <span data-bind="week-range">2.–8. nov</span> · Silkeborg</p>
+    <div class="hero__top">
+      <p class="label fade" style="--i:0">Ugeoverblik · 4 aftener</p>
+      <p class="label fade" style="--i:0">8600 Silkeborg · 3 butikker</p>
+    </div>
+    <p class="wordmark mask" style="--i:1"><span data-wave>gaffel.</span></p>
+
+    <div class="hero__grid">
+      <div>
+        <h1 class="hero__title" id="heroTitle">
+          <span class="mask" style="--i:3" data-when="new"><span><span data-bind="week">Uge 46</span></span></span>
+          <span class="mask" style="--i:4" data-when="new"><span>venter på</span></span>
+          <span class="mask" style="--i:5" data-when="new"><span>sine aviser.</span></span>
+          <span class="mask" style="--i:3" data-when="started"><span>Fire aftener,</span></span>
+          <span class="mask" style="--i:4" data-when="started"><span>én kurv,</span></span>
+          <span class="mask" style="--i:5" data-when="started"><span><span class="uline"><span class="num"><span data-bind="total" data-scramble>198,35</span> kr.</span><svg viewBox="0 0 300 12" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M2 8C60 2 120 11 180 6S270 3 298 7"/></svg></span></span></span>
+        </h1>
+        <p class="hero__lead fade" style="--i:7" data-when="started">Ugens madplan for <span data-bind="house">2 voksne + Sommer</span> — prissat hos <span data-bind="store-full">Lidl Silkeborg</span> og klar til at blive låst.</p>
+        <p class="hero__lead fade" style="--i:7" data-when="new">Vælg ugens butikker, hent tilbudsaviserne ind, og få fire forslag til aftensmaden.</p>
+        <div class="hero__cta fade" style="--i:8" data-when="new">
+          <a class="btn btn--ink" href="ugestart.html">Start ugen</a>
+          <button type="button" class="link" id="quickStart">Kør med sidste uges butikker <svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+        </div>
+        <div class="hero__cta fade" style="--i:8" data-when="started">
+          <a class="btn btn--ink" href="#retter">Se ugens retter</a>
+          <a class="link" href="shopping.html">Åbn indkøbslisten <svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></a>
+        </div>
+      </div>
+
+      <div class="fade" style="--i:6">
+        <aside class="week" data-parallax aria-label="Ugekort">
+          <div class="week__head">
+            <p class="label" data-bind="week">Uge 45</p>
+            <p class="label muted" data-bind="week-full">2.–8. nov 2026</p>
+          </div>
+          <ul id="weekRows"></ul>
+          <div class="week__foot" data-when="new">
+            <p class="label muted">Ugen er ikke startet · 0 af 4 retter</p>
+          </div>
+          <div class="week__foot" data-when="started">
+            <div class="od-row" style="justify-content:space-between">
+              <p class="label"><span data-bind="locked">2</span> af 4 retter låst</p>
+              <p class="num"><span data-bind="total">198,35</span> kr</p>
+            </div>
+            <div class="bar" id="weekBar" role="presentation"><i></i></div>
+            <div id="balance" class="balance__slot" aria-live="polite"></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 · Metrics + store duel -->
+  <section class="wrap" aria-label="Ugens nøgletal">
+    <div class="stats">
+      <div class="stat reveal" style="--i:0">
+        <p class="label muted">Ugens kurv</p>
+        <p class="stat__num"><span data-bind="total">198,35</span> <small>KR</small></p>
+        <div class="bar" id="barTotal" style="--tone:var(--terra)" role="presentation"><i></i></div>
+        <p class="muted" style="font-size:var(--fs-small)" data-when="started">hos <span data-bind="store-full">Lidl Silkeborg</span></p>
+        <p class="muted" style="font-size:var(--fs-small)" data-when="new">Ugen er ikke startet</p>
+      </div>
+      <div class="stat reveal" style="--i:1">
+        <p class="label muted" data-bind="saving-label">Sparing mod REMA 1000</p>
+        <p class="stat__num"><span data-bind="saving">36,45</span> <small>KR</small></p>
+        <div class="bar" id="barSave" style="--tone:var(--ochre)" role="presentation"><i></i></div>
+        <p class="muted" style="font-size:var(--fs-small)" data-when="started" data-bind="saving-note">ved at handle i Lidl</p>
+        <p class="muted" style="font-size:var(--fs-small)" data-when="new">Ugen er ikke startet</p>
+      </div>
+      <div class="stat reveal" style="--i:2">
+        <p class="label muted">Retter låst</p>
+        <p class="stat__num"><span data-bind="locked">2</span> / 4</p>
+        <div class="bar" id="barLock" role="presentation"><i></i></div>
+        <p class="muted" style="font-size:var(--fs-small)" data-when="started">Ugen låses, når alle fire er sat</p>
+        <p class="muted" style="font-size:var(--fs-small)" data-when="new">Ugen er ikke startet</p>
+      </div>
+      <div class="stat stat--donut reveal" style="--i:3">
+        <p class="label muted">Seneste bon</p>
+        <svg class="donut" viewBox="0 0 40 40" width="72" height="72" role="img" aria-label="71 procent af seneste bon gik til madplanen">
+          <circle class="track" cx="20" cy="20" r="15.915"/>
+          <circle class="val" cx="20" cy="20" r="15.915" pathLength="100"/>
+        </svg>
+        <div class="od-stat">
+          <p class="stat__num">71 <small>%</small></p>
+          <p class="muted" style="font-size:var(--fs-small)">gik til madplanen · 176,45 af 247,00 kr</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="duel label">
+      <p data-when="new"><span>Butiksduel</span><span>Ingen priser endnu</span></p>
+      <p data-when="started">
+        <span>Butiksduel</span>
+        <span class="od-nowrap">Lidl <span data-bind="total-lidl">198,35</span> kr</span>
+        <span class="od-nowrap">REMA 1000 <span data-bind="total-rema">234,80</span> kr</span>
+        <span class="od-nowrap">Kombi <span data-bind="total-kombi">189,90</span> kr</span>
+      </p>
+      <div class="seg" role="group" aria-label="Vis priser fra">
+        <button type="button" data-set-store="lidl" aria-pressed="true">Lidl</button>
+        <button type="button" data-set-store="rema" aria-pressed="false">REMA 1000</button>
+        <button type="button" data-set-store="kombi" aria-pressed="false">Kombi</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 · The four dishes -->
+  <section class="wrap section" id="retter" aria-labelledby="retterTitle">
+    <div class="dishes__head">
+      <h2 class="h2" id="retterTitle" data-fill>Mandag til fredag, fire gange aftensmad</h2>
+      <p class="label muted">Priser pr. aften · 2 voksne + Sommer</p>
+    </div>
+    <div class="genrow" data-when="started">
+      <button type="button" class="btn btn--ink btn--small" id="genSuggest">Foreslå ugens retter</button>
+      <button type="button" class="btn btn--line btn--small" id="genRandom">Overrask mig</button>
+      <button type="button" class="btn btn--line btn--small" id="genOffers">Ud fra avisen</button>
+      <p class="mononote" id="genNote"></p>
+    </div>
+    <div id="dishes"></div>
+  </section>
+
+  <!-- 4 · Copilot access -->
+  <section class="teaser field-dark field-inset on-dark" aria-labelledby="cpTitle">
+    <div>
+      <p class="label reveal">Copilot · kender <span data-bind="week-lc">uge 45</span></p>
+      <h2 class="h2 mask mask-io" id="cpTitle" style="margin-top:16px"><span>Spørg ugen, før du handler.</span></h2>
+    </div>
+    <div class="prompts reveal">
+      <a class="prompt" href="copilot.html#q=0"><span>Gør fredag billigere</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></a>
+      <a class="prompt" href="copilot.html#q=1"><span>Hvad skal Sommer have tirsdag?</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></a>
+      <a class="prompt" href="copilot.html#q=2"><span>Hvor sparer vi mest?</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></a>
+    </div>
+  </section>
+
+  <!-- 5 · Dark ticker -->
+  <div class="marquee" aria-label="Ugen i tal">
+    <div class="marquee__track" aria-hidden="true" data-when="started">
+      <span><span data-bind="week">Uge 45</span> <i>·</i> <b class="num"><span data-bind="total">198,35</span> kr</b> <i>·</i> 4 retter <i>·</i> <b class="num"><span data-bind="saving">36,45</span> kr</b> sparing <i>·</i></span>
+      <span><span data-bind="week">Uge 45</span> <i>·</i> <b class="num"><span data-bind="total">198,35</span> kr</b> <i>·</i> 4 retter <i>·</i> <b class="num"><span data-bind="saving">36,45</span> kr</b> sparing <i>·</i></span>
+    </div>
+    <div class="marquee__track" aria-hidden="true" data-when="new">
+      <span><span data-bind="week">Uge 46</span> <i>·</i> ikke startet <i>·</i> vælg butikker <i>·</i> læs aviser <i>·</i> lås ugen <i>·</i></span>
+      <span><span data-bind="week">Uge 46</span> <i>·</i> ikke startet <i>·</i> vælg butikker <i>·</i> læs aviser <i>·</i> lås ugen <i>·</i></span>
+    </div>
+  </div>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, $$ = G.$$, esc = G.esc, fmt = G.fmt;
+  var list = $('#dishes'), weekRows = $('#weekRows');
+  var swapping = null, popId = null, first = true;
+  var plateCtrl = null, plateReq = 0, scriptCache = {};
+
+  function loadScript(src) {
+    if (scriptCache[src]) return scriptCache[src];
+    scriptCache[src] = new Promise(function (resolve, reject) {
+      var sc = document.createElement('script');
+      sc.src = src;
+      sc.async = true;
+      sc.onload = resolve;
+      sc.onerror = function () { delete scriptCache[src]; reject(new Error(src)); };
+      document.head.appendChild(sc);
+    });
+    return scriptCache[src];
+  }
+
+  function unmountPlate() {
+    plateReq += 1;
+    if (plateCtrl) { plateCtrl.destroy(); plateCtrl = null; }
+  }
+
+  function mountPlate(el) {
+    var req = ++plateReq;
+    var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var tasks = reduce
+      ? [loadScript('assets/gaffel-plate.js')]
+      : [loadScript('assets/three.min.js'), loadScript('assets/gaffel-plate.js')];
+    Promise.all(tasks).then(function () {
+      if (req !== plateReq || !el.isConnected || !window.GaffelPlate) return;
+      plateCtrl = window.GaffelPlate.mount(el, { threeSrc: 'assets/three.min.js' });
+    }).catch(function () {
+      if (req !== plateReq || !el.isConnected) return;
+      loadScript('assets/gaffel-plate.js').then(function () {
+        if (req === plateReq && el.isConnected && window.GaffelPlate) {
+          plateCtrl = window.GaffelPlate.mount(el, { threeSrc: 'assets/three.min.js' });
+        }
+      }).catch(function () {});
+    });
+  }
+
+  /* ensartet stregstil (120×120, let skråt set ovenfra): 10 motiver + neutral tallerken */
+  var MOTIFS = {
+    pizza:
+      '<path d="M98 51A42 25 0 1 0 85 80L60 60Z"/>' +
+      '<path d="M91 53A34 20 0 1 0 80 75"/>' +
+      '<path d="M18 60v5c0 14 19 25 42 25 10 0 19-2 26-6v-4"/>' +
+      '<path d="M68 63L103 55A42 25 0 0 1 92 83Z"/>' +
+      '<path d="M95 57A34 20 0 0 1 86 78"/>' +
+      '<path d="M60 60L33 43M60 60L24 70M60 60L58 85"/>' +
+      '<ellipse cx="44" cy="54" rx="4.5" ry="2.8"/>' +
+      '<ellipse cx="64" cy="46" rx="4.5" ry="2.8"/>' +
+      '<ellipse cx="47" cy="71" rx="4.5" ry="2.8"/>' +
+      '<ellipse cx="83" cy="69" rx="4.2" ry="2.6"/>',
+    suppe:
+      '<ellipse cx="60" cy="49" rx="38" ry="20"/>' +
+      '<path d="M22 49c0 25 16 40 38 40s38-15 38-40"/>' +
+      '<path d="M44 88c5 4 27 4 32 0"/>' +
+      '<path d="M27 52c8-9 58-9 66 0"/>' +
+      '<path d="M40 53c7-3 15-3 22 0"/>' +
+      '<ellipse cx="49" cy="57" rx="4" ry="2.2"/>' +
+      '<ellipse cx="61" cy="58" rx="3.2" ry="1.8"/>' +
+      '<path d="M72 49L98 27c2-2 5 1 3 3L79 52"/>',
+    salat:
+      '<path d="M19 57c0 24 18 36 41 36s41-12 41-36"/>' +
+      '<path d="M19 57c8 11 74 11 82 0"/>' +
+      '<path d="M19 57c3-7 9-12 17-15M84 42c8 3 14 8 17 15"/>' +
+      '<path d="M32 56c-2-15 8-25 22-24 6 6 8 15 6 25"/>' +
+      '<path d="M44 37l4 17"/>' +
+      '<path d="M56 57c2-16 14-24 27-20 4 8 3 16-2 22"/>' +
+      '<path d="M71 42l-4 14"/>' +
+      '<path d="M34 61c8-7 20-8 29-2"/>' +
+      '<ellipse cx="45" cy="59" rx="5.5" ry="3.4"/>' +
+      '<ellipse cx="73" cy="57" rx="5.5" ry="3.4"/>' +
+      '<path d="M78 38l16-14M85 41l15-11"/>',
+    pasta:
+      '<ellipse cx="60" cy="60" rx="42" ry="24"/>' +
+      '<path d="M19 63c3 18 20 29 41 29s38-11 41-29"/>' +
+      '<ellipse cx="60" cy="60" rx="28" ry="15"/>' +
+      '<path d="M38 61c4-10 18-13 28-8 9 4 15 1 16-4"/>' +
+      '<path d="M36 66c8 6 22 6 32 1 8-4 14-2 16 1"/>' +
+      '<path d="M44 55c7-4 17-4 24 1"/>' +
+      '<ellipse cx="51" cy="59" rx="4.2" ry="2.8"/>' +
+      '<ellipse cx="67" cy="62" rx="4.2" ry="2.8"/>' +
+      '<ellipse cx="60" cy="52" rx="3.8" ry="2.5"/>' +
+      '<path d="M79 44l18-17M84 32l4 4M88 28l4 4M92 24l4 4"/>',
+    fisk:
+      '<ellipse cx="60" cy="61" rx="42" ry="25"/>' +
+      '<path d="M20 66c6 15 21 25 40 25s34-10 40-25"/>' +
+      '<path d="M27 61c10-16 36-17 55-3-16 15-42 16-55 3Z"/>' +
+      '<path d="M82 58l14-9-3 10 4 9-15-10"/>' +
+      '<path d="M43 52c-2 6-2 12 0 18"/>' +
+      '<path d="M53 50c-2 7-2 14 0 21M63 51c-2 6-2 13 0 19"/>' +
+      '<path d="M47 47c6-4 13-4 19 0"/>' +
+      '<ellipse cx="40" cy="76" rx="6" ry="3.5"/>' +
+      '<path d="M36 76h8M40 73v6"/>' +
+      '<ellipse cx="77" cy="46" rx="5.5" ry="3.2"/>',
+    'kød':
+      '<path d="M26 42h68c5 0 8 3 8 8v20c0 5-3 8-8 8H26c-5 0-8-3-8-8V50c0-5 3-8 8-8Z"/>' +
+      '<path d="M18 70v6c0 6 4 10 10 10h64c6 0 10-4 10-10v-6"/>' +
+      '<path d="M18 55h-4c-2 0-2 8 0 8h4M102 55h4c2 0 2 8 0 8h-4"/>' +
+      '<path d="M35 61c0-11 11-16 25-16 15 0 25 6 25 15 0 9-11 14-26 14-14 0-24-5-24-13Z"/>' +
+      '<path d="M48 48l10 10M58 47l10 10M68 49l8 8"/>' +
+      '<ellipse cx="34" cy="70" rx="5" ry="3.2"/>' +
+      '<ellipse cx="86" cy="69" rx="5" ry="3.2"/>' +
+      '<path d="M77 49l13-7M82 47l2-4M86 45l2-4"/>',
+    rulle:
+      '<ellipse cx="56" cy="65" rx="38" ry="23"/>' +
+      '<path d="M20 70c6 13 19 21 36 21s30-8 36-21"/>' +
+      '<path d="M29 58l32-16c5-2 11 2 13 8s0 12-5 14L37 80"/>' +
+      '<ellipse cx="33" cy="69" rx="6.5" ry="11" transform="rotate(-24 33 69)"/>' +
+      '<path d="M31 65c2-1 4 1 5 4s0 5-2 6"/>' +
+      '<path d="M49 69l29-14c5-2 10 2 12 7s0 11-5 13L56 89"/>' +
+      '<ellipse cx="52" cy="79" rx="6" ry="10" transform="rotate(-24 52 79)"/>' +
+      '<path d="M50 75c2-1 4 1 5 4s0 5-2 5"/>' +
+      '<ellipse cx="90" cy="39" rx="12" ry="7"/>' +
+      '<path d="M78 39c0 8 5 13 12 13s12-5 12-13"/>' +
+      '<path d="M84 39c4 2 8 2 12 0"/>',
+    'brød':
+      '<path d="M18 68c0 14 19 24 42 24s42-10 42-24"/>' +
+      '<path d="M18 68c0-6 5-12 13-16M89 52c8 4 13 10 13 16"/>' +
+      '<path d="M31 55c0-19 13-27 29-27s29 8 29 27c-10 5-48 5-58 0Z"/>' +
+      '<path d="M48 37l4 2M60 34l4 1M70 38l4-1"/>' +
+      '<path d="M28 60c6 4 12-3 18 1s12-3 18 1 12-3 18 1 8-2 10-3"/>' +
+      '<path d="M30 66c10 5 50 5 60 0"/>' +
+      '<path d="M31 67v5c0 7 13 12 29 12s29-5 29-12v-5"/>',
+    'grønt':
+      '<ellipse cx="60" cy="54" rx="37" ry="20"/>' +
+      '<path d="M23 54c0 24 16 37 37 37s37-13 37-37"/>' +
+      '<path d="M23 52h-5c-2 0-2 8 0 8h5M97 52h5c2 0 2 8 0 8h-5"/>' +
+      '<path d="M36 55c3-10 13-14 23-10-2 9-11 14-23 10Z"/>' +
+      '<path d="M40 54l14-6"/>' +
+      '<path d="M62 59c4-10 15-13 24-7-4 9-14 12-24 7Z"/>' +
+      '<path d="M66 58l14-4"/>' +
+      '<ellipse cx="48" cy="63" rx="4.5" ry="2.8"/>' +
+      '<ellipse cx="59" cy="49" rx="3.8" ry="2.4"/>' +
+      '<ellipse cx="73" cy="48" rx="3.8" ry="2.4"/>',
+    dessert:
+      '<path d="M18 67c0 14 19 25 42 25s42-11 42-25"/>' +
+      '<path d="M18 67c0-8 7-15 18-19M85 49c10 4 17 11 17 18"/>' +
+      '<path d="M34 55l42-18c6 6 9 12 9 19l-51 12Z"/>' +
+      '<path d="M34 55v16l51 10V56"/>' +
+      '<path d="M34 61l51 10M34 66l51 10"/>' +
+      '<ellipse cx="62" cy="43" rx="5.5" ry="4"/>' +
+      '<path d="M62 39c2-4 5-6 8-6"/>' +
+      '<path d="M77 83l19-9M91 73l4 3M94 71l4 3"/>',
+    tallerken:
+      '<ellipse cx="60" cy="60" rx="34" ry="22"/>' +
+      '<ellipse cx="60" cy="60" rx="22" ry="13.5"/>' +
+      '<path d="M29 69c6 10 18 16 31 16s25-6 31-16"/>' +
+      '<path d="M18 37v46M14 37v11c0 4 4 6 4 6M22 37v11c0 4-4 6-4 6"/>' +
+      '<path d="M101 37v46M101 37c4 4 4 18 0 24"/>'
+  };
+
+  var ART_RULES = [
+    ['pizza',   /pizza|focc?acia|calzone/],
+    ['suppe',   /suppe/],
+    ['rulle',   /rulle|wrap|burrito|taco/],
+    ['pasta',   /pasta|spaghetti|lasagne/],
+    ['brød',    /burger|sandwich|toast|brød/],
+    ['salat',   /salat/],
+    ['fisk',    /fiskefrikadel|fisk|laks|torsk/],
+    ['kød',     /kylling|kød|bøf|salsiccia|frikadel|pølse/],
+    ['grønt',   /linse|bønne|kål|rodfrugt|grøntsag/],
+    ['dessert', /kage|dessert|(?:^|[^a-zæøå])is(?:$|[^a-zæøå])/]
+  ];
+
+  function artKey(name) {
+    var s = String(name || '').toLowerCase();
+    var head = s.split(' med ')[0];
+    var i;
+    for (i = 0; i < ART_RULES.length; i++) if (ART_RULES[i][1].test(head)) return ART_RULES[i][0];
+    for (i = 0; i < ART_RULES.length; i++) if (ART_RULES[i][1].test(s)) return ART_RULES[i][0];
+    return 'tallerken';
+  }
+
+  function artFor(name) {
+    return MOTIFS[artKey(name)] || MOTIFS.tallerken;
+  }
+
+  var status = G.status;
+  function shortName(n) { return n.split(' med ')[0]; }
+  function shownPrice(d) { var v = G.shown('d' + d.id); return fmt(v != null ? v : G.priceOf(d, G.state.store)); }
+
+  function row(d, i) {
+    var s = G.state, o = G.opt(d), st = status(d), locked = !!s.lock[d.id], body, actions, rec = G.dayRecipe(d);
+    if (swapping === d.id) {
+      var alts = G.altsFor(d);
+      body = '<div class="alts" role="group" aria-label="Alternativer til ' + esc(d.dayFull.toLowerCase()) + '">' +
+        alts.map(function (a) {
+          var r = a.recipe, tone = a.delta > 0 ? 'ochre' : (a.delta < 0 ? 'sage' : '');
+          var word = a.delta > 0 ? 'dyrere' : (a.delta < 0 ? 'billigere' : 'samme pris');
+          return '<button type="button" class="alt" data-act="pick" data-id="' + d.id + '" data-recipe="' + esc(r.id) + '">' +
+            '<span class="alt__name">' + esc(r.name) + '</span>' +
+            '<span class="alt__meta"><span class="label muted">' + esc(G.CATS[r.cat]) + ' · ' + r.minutes + ' min</span>' +
+            (G.saveOf(r) ? '<span class="chip" data-tone="ochre">Avistilbud</span>' : '') +
+            '<span class="chip" data-tone="' + tone + '">' + G.diff(a.delta) + ' · ' + word + '</span></span></button>';
+        }).join('') +
+        '<button type="button" class="alt alt--keep" data-act="own" data-id="' + d.id + '"><span class="alt__name">Skriv din egen ret</span>' + G.icon('arrow') + '</button>' +
+        '<button type="button" class="alt alt--keep" data-act="cancel" data-id="' + d.id + '"><span class="alt__name">Behold ' + esc(shortName(G.dayName(d)).toLowerCase()) + '</span>' + G.icon('arrow') + '</button>' +
+        '</div>';
+      actions = '<p class="label muted">Nuværende pris</p>';
+    } else {
+      body = '<h3 class="dish__name">' + esc(G.dayName(d)) + '</h3>' +
+        '<p class="dish__note"><span class="label">Til Sommer</span>' + esc(rec ? rec.kid : o.kid) + '</p>' +
+        (rec && s.recipe[d.key] ? '<p class="mononote">' + esc(G.CATS[rec.cat]) + ' · ' + rec.minutes + ' min · ' + esc(G.PROTEINS[rec.protein]) + (G.saveOf(rec) ? ' · <span class="chip" data-tone="ochre">Avistilbud</span>' : '') + '</p>' : '');
+      var dishHref = 'opskrift.html?dag=' + d.key;
+      actions = '<div class="dish__actions">' +
+        '<a class="btn btn--ink btn--small" href="' + dishHref + '" aria-label="Se ret til ' + esc(d.dayFull.toLowerCase()) + '">Se ret ' + G.icon('arrow') + '</a>' +
+        '<button type="button" class="btn btn--line btn--small" data-act="lock" data-id="' + d.id + '" aria-pressed="' + locked + '">' + (locked ? 'Lås op' : 'Lås ret') + '</button>' +
+        '<button type="button" class="btn btn--line btn--small" data-act="swap" data-id="' + d.id + '"' + (locked ? ' disabled' : '') + '>Skift ret</button>' +
+        '</div>' + (locked ? '<p class="muted" style="font-size:var(--fs-small)">Lås op for at skifte ret</p>' : '');
+    }
+    return '<article class="dish" data-dish="' + d.id + '" style="--accent:var(--' + d.accent + ');--i:' + i + '" aria-label="' + esc(d.dayFull) + '">' +
+      '<span class="dish__cap" aria-hidden="true">' + d.cap + '</span>' +
+      '<div class="dish__body">' +
+        '<div class="dish__meta"><span class="rule" aria-hidden="true"></span><span class="label">0' + d.id + ' · ' + d.dayFull + '</span><span class="chip" data-tone="' + st.tone + '">' + esc(st.text) + '</span></div>' +
+        body +
+      '</div>' +
+      '<div class="dish__art"><svg viewBox="0 0 120 120" width="120" height="120" aria-hidden="true">' + artFor(G.dayName(d)) + '</svg></div>' +
+      '<div class="dish__side">' +
+        '<p class="price"><span ' + G.priceAttrs(d) + '>' + shownPrice(d) + '</span> <small>KR</small></p>' +
+        actions +
+      '</div>' +
+    '</article>';
+  }
+
+  function render() {
+    var s = G.state;
+    if (G.isNew()) {
+      /* fresh week: four dashed slots, no prices, 3D plate + empty-state line and CTA */
+      swapping = null;
+      weekRows.innerHTML = G.DISHES.map(function (d) { return '<li class="week__slot label">' + d.day + ' · mangler</li>'; }).join('');
+      if (!$('.dishes__empty', list)) {
+        unmountPlate();
+        list.innerHTML =
+          '<div class="dishes__empty">' +
+            '<div class="dishes__empty-copy">' +
+              '<p>Ingen retter valgt endnu — start ugen for at hente tilbud.</p>' +
+              '<p class="sr">På tallerkenen ligger kartofler, porre, flødekarton, pasta, tomat og friske krydderurter klar til ugens madplan.</p>' +
+              '<a class="btn btn--ink" href="ugestart.html">Start ugen</a>' +
+            '</div>' +
+            '<div class="dishes__plate" id="emptyPlate"></div>' +
+          '</div>';
+        mountPlate($('#emptyPlate', list));
+      }
+      ['#weekBar', '#barLock', '#barTotal', '#barSave'].forEach(function (id) { $(id).style.setProperty('--p', 0); });
+      return;
+    }
+    unmountPlate();
+    list.innerHTML = G.DISHES.map(row).join('');
+    weekRows.innerHTML = G.DISHES.map(function (d) {
+      var recName = shortName(G.dayName(d)), href = 'opskrift.html?dag=' + d.key;
+      var openLabel = 'Åbn opskriften til ' + d.dayFull.toLowerCase();
+      return '<li class="week__row"><span class="label">' + d.day + '</span>' +
+        '<span class="od-field"><a class="week__name od-truncate" href="' + href + '" aria-label="' + esc(openLabel + ': ' + recName) + '">' + esc(recName) + '</a><span class="week__state label">' + esc(status(d).text) + '</span></span>' +
+        '<span class="num"><span ' + G.priceAttrs(d) + '>' + shownPrice(d) + '</span> kr</span>' +
+        '<a class="week__open link" href="' + href + '" aria-label="' + esc(openLabel) + '">Åbn opskrift</a></li>';
+    }).join('');
+    var b = G.balanceOf(G.weekRecipes());
+    $('#balance').innerHTML = G.balanceHtml(b);
+    if (first) { $$('.dish', list).forEach(function (el) { el.classList.add('reveal'); }); first = false; G.observe(list); }
+    if (popId) { var el = $('.dish[data-dish="' + popId + '"]', list); if (el) el.classList.add('is-pop'); popId = null; }
+    var rema = G.total('rema');
+    $('#weekBar').style.setProperty('--p', G.lockedCount() / 4);
+    $('#barLock').style.setProperty('--p', G.lockedCount() / 4);
+    $('#barTotal').style.setProperty('--p', Math.min(1, G.total(s.store) / rema));
+    $('#barSave').style.setProperty('--p', Math.max(0, Math.min(1, G.saving() / rema)));
+  }
+  function focusAct(act, id) { var b = $('[data-act="' + act + '"][data-id="' + id + '"]', list) || $('[data-act="lock"][data-id="' + id + '"]', list); if (b) b.focus(); }
+
+  list.addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]'); if (!b || b.disabled) return;
+    var id = Number(b.dataset.id), s = G.state, d = G.dish(id), act = b.dataset.act;
+    if (act === 'lock') {
+      s.lock[id] = s.lock[id] ? '' : 'dig';
+      if (!s.lock[id] && s.weekStatus === 'locked') s.weekStatus = 'draft';
+      G.commit(); focusAct('lock', id);
+    } else if (act === 'swap') {
+      swapping = id; render(); G.paint(); focusAct('pick', id);
+    } else if (act === 'cancel') {
+      swapping = null; render(); G.paint(); focusAct('swap', id);
+    } else if (act === 'own') {
+      var dayKey = d.key;
+      swapping = null; render(); G.paint();
+      G.openRecipeForm({ day: dayKey, onSave: function (rec) {
+        s.recipe[dayKey] = rec.id; popId = id; G.commit();
+        G.toast(d.dayFull + ' er nu “' + rec.name.split(' med ')[0] + '” · ' + fmt(rec.base[s.store]) + ' kr');
+      } });
+    } else if (act === 'pick') {
+      var before = G.priceOf(d, s.store);
+      var rec = G.chooseRecipe(d, b.dataset.recipe);
+      var dl = G.round2(G.priceOf(d, s.store) - before);
+      swapping = null; popId = id;
+      G.commit(); focusAct('swap', id);
+      G.toast(d.dayFull + ' er skiftet til “' + shortName(rec.name) + '” · ' + G.diff(dl));
+    }
+  });
+  list.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && swapping) { var id = swapping; swapping = null; render(); G.paint(); focusAct('swap', id); }
+  });
+
+  function runPlan(mode) {
+    if (G.isNew()) { window.location.href = 'ugestart.html'; return; }
+    var ids = G.buildPlan(mode);
+    if (!ids || ids.length < 4) {
+      G.toast(mode === 'avis' ? 'Der er ikke fire tilbudsretter nok i banken i denne uge' : 'Der er ikke nok retter i banken til et forslag');
+      return;
+    }
+    G.applyPlan(ids);
+    var st = G.planStats(ids);
+    var head = mode === 'overrask' ? 'Ny uge' : (mode === 'avis' ? 'Ud fra avisen' : 'Forslag klar');
+    G.toast(head + ' · ' + st.offers + ' tilbudsmatcher · ' + fmt(st.total) + ' kr');
+  }
+  $('#genSuggest').addEventListener('click', function () { runPlan('foreslaa'); });
+  $('#genRandom').addEventListener('click', function () { runPlan('overrask'); });
+  $('#genOffers').addEventListener('click', function () { runPlan('avis'); });
+
+  $('#quickStart').addEventListener('click', function () { G.quickStart(); var b = $('.hero__cta[data-when="started"] .btn'); if (b) b.focus(); });
+  G.on(render);
+  render();
+});
+</script>
+</body>
+</html>

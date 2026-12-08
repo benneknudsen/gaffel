@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Copilot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="copilot" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main" class="cp">
+  <section class="emptyweek" data-when="new" aria-labelledby="emptyTitle">
+    <p class="label">Copilot</p>
+    <h1 class="cp__title" id="emptyTitle">Intet at spørge om endnu.</h1>
+    <p><span data-bind="week">Uge 46</span> er ikke startet, så der er hverken retter eller priser at kigge på. Start ugen, så har Copilot noget at arbejde med.</p>
+    <a class="btn btn--ink" href="ugestart.html">Start ugen</a>
+  </section>
+
+  <!-- Week context -->
+  <aside class="cp__ctx intro" aria-labelledby="cpT" data-when="started">
+    <p class="label fade" style="--i:0">Copilot · kender <span data-bind="week-lc">uge 45</span></p>
+    <h1 class="cp__title" id="cpT"><span class="mask" style="--i:1"><span>Spørg ugen.</span></span></h1>
+    <div class="fade" style="--i:3">
+      <ul class="ctx" id="ctx"></ul>
+      <div class="ctx__total">
+        <p class="label">I alt · <span data-bind="store-full">Lidl Silkeborg</span></p>
+        <p class="num" style="font-size:24px"><span data-bind="total">198,35</span> kr</p>
+      </div>
+    </div>
+    <p class="muted fade" style="--i:4;font-size:var(--fs-small);max-width:44ch">Copilot ser den samme uge som dig: retter, låse, valgt butik og Sommers filtre. Forslag ændrer først planen, når du anvender dem.</p>
+  </aside>
+
+  <!-- Conversation -->
+  <section aria-label="Samtale med Copilot" data-when="started">
+    <div class="thread" id="thread" aria-live="polite">
+      <div class="msg msg--bot">
+        <p class="label muted">Copilot</p>
+        <p>Jeg har <span data-bind="week-lc">uge 45</span> foran mig. Hvad vil du have kigget på?</p>
+        <div class="prompts prompts--light" id="suggest" style="width:100%;margin-top:8px">
+          <button type="button" class="prompt" data-q="0"><span>Gør fredag billigere</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+          <button type="button" class="prompt" data-q="1"><span>Hvad skal Sommer have tirsdag?</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+          <button type="button" class="prompt" data-q="2"><span>Hvor sparer vi mest?</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+          <button type="button" class="prompt" data-q="3"><span>Hvornår køber jeg kyllingen?</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+          <button type="button" class="prompt" data-q="4"><span>Kan jeg gøre torsdagens kylling hurtigere?</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+          <button type="button" class="prompt" data-bank><span>Find en ret</span><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <div style="position:sticky;bottom:0;display:grid;gap:8px;padding:12px 0 24px;background:var(--chalk)">
+      <label class="label muted" for="ask">Skriv til Copilot</label>
+      <div class="composer" style="position:static">
+        <input id="ask" type="text" placeholder="fx: gør fredag billigere" autocomplete="off">
+        <button type="button" id="send" aria-label="Send besked"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+      </div>
+    </div>
+  </section>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, esc = G.esc, fmt = G.fmt;
+  var thread = $('#thread'), input = $('#ask'), send = $('#send'), ctx = $('#ctx');
+  var Q = [
+    'Gør fredag billigere',
+    'Hvad skal Sommer have tirsdag?',
+    'Hvor sparer vi mest?',
+    'Hvornår køber jeg kyllingen?',
+    'Kan jeg gøre torsdagens kylling hurtigere?'
+  ];
+  var actions = {}, actionSeq = 0, busy = false;
+
+  /* week context, live from shared state */
+  function statusText(d) { return G.status(d).text; }
+  function renderCtx() {
+    ctx.innerHTML = G.DISHES.map(function (d) {
+      var v = G.shown('d' + d.id);
+      return '<li class="ctx__row"><span class="label">' + d.day + '</span>' +
+        '<span class="od-field"><span class="ctx__name">' + esc(G.opt(d).name.split(' med ')[0]) + '</span><span class="label muted">' + esc(statusText(d)) + '</span></span>' +
+        '<span class="num"><span ' + G.priceAttrs(d) + '>' + fmt(v != null ? v : G.priceOf(d, G.state.store)) + '</span> kr</span></li>';
+    }).join('');
+  }
+  G.on(renderCtx);
+  renderCtx();
+
+  /* answers are scripted for the prototype but always read the live week */
+  function answer(i) {
+    var s = G.state, store = s.store, at = G.STORES[store].full, d;
+    if (i === 0) {
+      d = G.dish(4);
+      if (s.pick[4] === 1) {
+        return { html: 'Fredag er allerede skiftet til <em>' + esc(G.opt(d).name) + '</em> — ' + fmt(G.priceOf(d, store)) + ' kr hos ' + esc(at) + '.',
+          action: { label: 'Skift tilbage til salsiccia-pastaen', run: function () { s.pick[4] = 0; G.commit(); return 'Fredag er tilbage på salsiccia-pastaen. Ugens kurv er nu ' + fmt(G.total(s.store)) + ' kr.'; } } };
+      }
+      var dl = Math.abs(G.round2(G.priceOf(d, store, 1) - G.priceOf(d, store)));
+      return { html: 'Fredag koster ' + fmt(G.priceOf(d, store)) + ' kr hos ' + esc(at) + '. Skifter du til <em>' + esc(d.opts[1].name) + '</em>, bliver aftenen ' + fmt(dl) + ' kr billigere — peberfrugt og Grana Padano bruges stadig. Til Sommer koges linserne helt møre.' +
+          (s.lock[4] ? ' Fredag er låst af ' + esc(s.lock[4]) + '; jeg låser den op, når du anvender forslaget.' : ''),
+        action: { label: 'Anvend på planen', run: function () { s.pick[4] = 1; s.lock[4] = ''; if (s.weekStatus === 'locked') s.weekStatus = 'draft'; G.commit(); return 'Fredag er skiftet. Ugens kurv er nu ' + fmt(G.total(s.store)) + ' kr hos ' + G.STORES[s.store].full + '.'; } } };
+    }
+    if (i === 1) {
+      d = G.dish(2);
+      return { html: 'Tirsdag står på <em>' + esc(G.opt(d).name) + '</em>. ' + esc(G.opt(d).kid) + ' Sommers filtre er mild krydring og børnevenlige stykker, så hendes portion tages fra, før de voksnes krydres.' };
+    }
+    if (i === 2) {
+      var base = 'Lidl lander på ' + fmt(G.total('lidl')) + ' kr og REMA 1000 på ' + fmt(G.total('rema')) + ' kr — en forskel på ' + fmt(G.round2(G.total('rema') - G.total('lidl'))) + ' kr. ';
+      if (store === 'kombi') return { html: base + 'Du handler allerede med delt kurv, og ugen står til ' + fmt(G.total('kombi')) + ' kr.' };
+      return { html: base + 'Deler du kurven og køber hel kylling, Grana Padano, mango og porrer i REMA 1000, kommer ugen ned på ' + fmt(G.total('kombi')) + ' kr.',
+        action: { label: 'Skift til kombi-kurv', run: function () { G.setStore('kombi'); return 'Kurven er delt. <a href="shopping.html">Indkøbslisten</a> viser nu to kolonner: Lidl og REMA 1000.'; } } };
+    }
+    if (i === 3) {
+      d = G.dish(3);
+      if (s.pick[3]) return { html: 'Torsdag er skiftet til <em>' + esc(G.opt(d).name) + '</em>, så tilbuddet på hel kylling er ikke længere i brug.' };
+      var t = 'Tilbuddet på hel kylling gælder først fra torsdag 5/11 — derfor ligger retten på torsdag. Køb resten mandag, og hent kyllingen torsdag. ';
+      if (s.lock[3]) return { html: t + 'Torsdag er allerede låst af ' + esc(s.lock[3]) + '.' };
+      return { html: t + 'Vil du låse torsdag, så ingen flytter den?',
+        action: { label: 'Lås torsdag', run: function () { s.lock[3] = 'dig'; G.commit(); return 'Torsdag er låst. ' + G.lockedCount() + ' af 4 retter er nu låst.'; } } };
+    }
+    if (i === 4 && G.coach) {
+      var spec = G.coach.thursdayAction();
+      if (spec.alreadyEdited) {
+        return {
+          html: 'Torsdagens <em>' + esc(spec.rec.name) + '</em> er allerede kortet ned til ' + spec.minutes + ' min med parteret kylling.',
+          action: {
+            label: 'Gendan hel kylling (' + spec.rec.minutes + ' min)',
+            run: function () {
+              spec.restore();
+              return 'Torsdagens opskrift er tilbage på hel kylling og ' + spec.rec.minutes + ' min. Se den på <a href="opskrift.html?dag=tor">torsdagens opskrift</a>.';
+            }
+          }
+        };
+      }
+      return {
+        html: 'Torsdag står på <em>' + esc(spec.rec.name) + '</em> (' + spec.minutes + ' min). Klipper du kyllingen ud i 6 stykker før ovnen og lægger dem direkte over rosmarin-kartoflerne, falder tiden til ' + spec.targetMinutes + ' min — og skindet bliver sprødere.',
+        action: {
+          label: 'Klip kyllingen ud · sæt ned til ' + spec.targetMinutes + ' min',
+          run: function () {
+            spec.apply();
+            return 'Torsdagens opskrift er rettet til parteret kylling og ' + spec.targetMinutes + ' min. Åbn <a href="opskrift.html?dag=tor">torsdagens opskrift</a> for at se de opdaterede ingredienser og trin.';
+          }
+        }
+      };
+    }
+    return { html: 'Det kan jeg ikke svare på i prototypen. Jeg kender ugens priser, butikker, Sommers portioner og tilbudsdage — prøv fx “' + Q[0].toLowerCase() + '”.' };
+  }
+  function match(text) {
+    var t = text.toLowerCase();
+    if (/hurtig|parter|udskår|opskrift/.test(t)) return 4;
+    if (/fredag|billig|pasta/.test(t)) return 0;
+    if (/sommer|barn|børn|tirsdag|mild/.test(t)) return 1;
+    if (/spar|butik|lidl|rema|kombi/.test(t)) return 2;
+    if (/kylling|tilbud|torsdag/.test(t)) return 3;
+    return -1;
+  }
+
+  function shortName(n) { return String(n).split(' med ')[0]; }
+  /* the copilot and the bank speak the same language: a search box over the same 48 recipes */
+  function bankSearch() {
+    var el = add('msg--bot', '<p class="label muted">Copilot</p><p>Hvilken ret leder du efter? Jeg søger i <span class="num">' + G.allRecipes().length + '</span> opskrifter.</p>' +
+      '<div class="composer" style="position:static"><input type="search" placeholder="Søg i opskrifter — prøv \'burg\' …" aria-label="Søg i opskriftsbanken"><button type="button" aria-label="Søg"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button></div>' +
+      '<p class="mononote" data-bank-status>skriv for at søge</p><div class="bankres" data-bank-res></div>');
+    var inp = el.querySelector('input'), res = el.querySelector('[data-bank-res]'), status = el.querySelector('[data-bank-status]');
+    var timer = null;
+    function run() {
+      var q = inp.value.trim(), list = G.searchRecipes(q, 'alle'), total = G.allRecipes().length;
+      status.textContent = 'søger i ' + total + ' opskrifter …';
+      window.clearTimeout(timer);
+      timer = window.setTimeout(function () {
+        status.textContent = q ? (list.length + (list.length === 1 ? ' resultat' : ' resultater') + ' for “' + q + '”') : 'viser ' + Math.min(6, list.length) + ' af ' + total;
+        res.innerHTML = list.slice(0, 6).map(function (r) {
+          return '<button type="button" class="alt" data-bank-recipe="' + esc(r.id) + '"><span class="alt__name">' + esc(r.name) + '</span>' +
+            '<span class="alt__meta"><span class="label muted">' + esc(G.CATS[r.cat]) + ' · ' + r.minutes + ' min</span>' +
+            '<span class="num">' + fmt(r.base[G.state.store]) + ' kr</span></span></button>';
+        }).join('') || '<p class="mononote">Ingen retter matcher “' + esc(q) + '”. <button type="button" class="link" data-own-recipe>Skriv din egen ret</button></p>';
+      }, G.RM ? 0 : 200);
+    }
+    inp.addEventListener('input', run);
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+    run();
+    inp.focus();
+  }
+
+  function add(cls, html) {
+    var el = document.createElement('div');
+    el.className = 'msg ' + cls; el.innerHTML = html; thread.appendChild(el);
+    if (G.lenis) G.lenis.scrollTo(el, { offset: -window.innerHeight * 0.45 });
+    else el.scrollIntoView({ behavior: G.RM ? 'auto' : 'smooth', block: 'center' });
+    return el;
+  }
+  function bot(a) {
+    var html = '<p class="label muted">Copilot</p><p>' + a.html + '</p>';
+    if (a.action) {
+      var id = 'a' + (++actionSeq); actions[id] = a.action;
+      html += '<button type="button" class="btn btn--terra btn--small" data-action="' + id + '">' + esc(a.action.label) + '</button>';
+    }
+    return add('msg--bot', html);
+  }
+  function ask(text, idx) {
+    text = (text || '').trim(); if (!text || busy) return;
+    busy = true; send.disabled = true;
+    add('msg--user', '<p>' + esc(text) + '</p>');
+    var wait = add('msg--bot', '<p class="label muted">Copilot</p><p class="dots" role="status" aria-label="Copilot tænker"><i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i></p>');
+    window.setTimeout(function () {
+      wait.remove();
+      bot(answer(idx == null ? match(text) : idx));
+      busy = false; send.disabled = false;
+    }, G.RM ? 0 : 1100);
+  }
+
+  thread.addEventListener('click', function (e) {
+    var p = e.target.closest('[data-q]');
+    if (p) { ask(Q[Number(p.dataset.q)], Number(p.dataset.q)); return; }
+    if (e.target.closest('[data-bank]')) { bankSearch(); return; }
+    if (e.target.closest('[data-own-recipe]')) {
+      G.openRecipeForm({ onSave: function (saved) { add('msg--bot', '<p class="label muted">Copilot</p><p>“' + esc(saved.name) + '” er tilføjet. Du finder den i opslaget <em>Find en ret</em>.</p>'); } });
+      return;
+    }
+    var pick = e.target.closest('[data-bank-recipe]');
+    if (pick) {
+      var id = pick.dataset.bankRecipe, rec = G.recipeById(id);
+      G.askDay({ title: 'Sæt “' + shortName(rec.name) + '” på', onPick: function (day) {
+        var d = G.DISHES.filter(function (x) { return x.key === day; })[0];
+        if (!d) return;
+        var res = G.setDayRecipe(d, id);
+        if (!res.ok) {
+          add('msg--bot', '<p class="label muted">Copilot</p><p>' + esc(G.lockedNote(d, res.lockedBy || 'dig')) + '</p>');
+          return;
+        }
+        add('msg--bot', '<p class="label muted">Copilot</p><p>' + esc(d.dayFull) + ' står nu på <em>' + esc(rec.name) + '</em> — ' +
+          fmt(G.priceOf(d, G.state.store)) + ' kr hos ' + esc(G.STORES[G.state.store].full) + '. Ugens kurv er ' + fmt(G.total(G.state.store)) + ' kr.</p>');
+        renderCtx();
+      } });
+      return;
+    }
+    var b = e.target.closest('[data-action]'); if (!b) return;
+    var a = actions[b.dataset.action]; if (!a) return;
+    delete actions[b.dataset.action];
+    var msg = a.run();
+    var done = document.createElement('span');
+    done.className = 'chip'; done.dataset.tone = 'sage'; done.textContent = 'Anvendt på planen';
+    b.replaceWith(done);
+    add('msg--bot', '<p class="label muted">Copilot</p><p>' + msg + '</p>');
+    input.focus();
+  });
+  function submit() { var v = input.value; if (!v.trim()) { input.focus(); return; } input.value = ''; ask(v, null); }
+  send.addEventListener('click', submit);
+  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+
+  /* deep link from the weekly overview: copilot.html#q=0…3 */
+  var m = /q=(\d)/.exec(window.location.hash || '');
+  if (m && Q[Number(m[1])]) window.setTimeout(function () { ask(Q[Number(m[1])], Number(m[1])); }, G.RM ? 0 : 900);
+});
+</script>
+</body>
+</html>

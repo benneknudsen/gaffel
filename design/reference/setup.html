@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Quick Setup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="setup" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main">
+  <section class="phead intro" aria-labelledby="pTitle">
+    <p class="label fade" style="--i:0">Quick Setup · tre trin</p>
+    <h1 class="phead__title" id="pTitle" style="max-width:16ch">
+      <span class="mask" style="--i:1"><span>Tredive sekunder,</span></span>
+      <span class="mask" style="--i:2"><span>så er ugen din.</span></span>
+    </h1>
+    <p class="phead__lead fade" style="--i:4">Fortæl hvem der spiser med, hvor I handler, og om Copilot skal hjælpe. Alt kan ændres senere.</p>
+  </section>
+
+  <div id="flow">
+    <div class="progress" aria-live="polite">
+      <p class="label">Trin <span id="stepNo">1</span> af 3</p>
+      <div class="bar" id="stepBar" style="--tone:var(--terra)" role="presentation"><i></i></div>
+    </div>
+
+    <div class="steps" id="steps">
+      <!-- 01 -->
+      <section class="step" data-step="0" aria-labelledby="st0">
+        <h2 style="margin:0"><button type="button" class="step__head" data-goto="0">
+          <span class="label">01</span><span class="step__title" id="st0">Husstand &amp; børnefilter</span><span class="step__sum" id="sum0"></span>
+        </button></h2>
+        <div class="step__body">
+          <div>
+            <div class="fieldrow"><span id="lAdults" style="font-weight:500">Voksne</span>
+              <div class="stepper" role="group" aria-labelledby="lAdults">
+                <button type="button" data-field="adults" data-d="-1" aria-label="Færre voksne">−</button>
+                <output id="oAdults" aria-live="polite">2</output>
+                <button type="button" data-field="adults" data-d="1" aria-label="Flere voksne">+</button>
+              </div>
+            </div>
+            <div class="fieldrow"><span id="lKids" style="font-weight:500">Børn</span>
+              <div class="stepper" role="group" aria-labelledby="lKids">
+                <button type="button" data-field="kids" data-d="-1" aria-label="Færre børn">−</button>
+                <output id="oKids" aria-live="polite">1</output>
+                <button type="button" data-field="kids" data-d="1" aria-label="Flere børn">+</button>
+              </div>
+            </div>
+          </div>
+          <div id="kidBlock" class="od-stack" style="--od-gap:24px">
+            <div class="tfield">
+              <label class="label" for="kidName">Barnets navn (påkrævet)</label>
+              <input id="kidName" type="text" value="Sommer" autocomplete="off" aria-describedby="kidErr">
+              <p class="err" id="kidErr" hidden>Skriv barnets navn, så filtrene kan knyttes til barnet.</p>
+            </div>
+            <fieldset class="opts">
+              <legend class="label">Børnefilter</legend>
+              <label class="opt"><input type="checkbox" name="filter" value="Mild krydring" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Mild krydring</span><small>Ingen stærk krydring i børneportioner</small></span></label>
+              <label class="opt"><input type="checkbox" name="filter" value="Børnevenlige stykker" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Børnevenlige stykker</span><small>Maden skæres ud, før den serveres</small></span></label>
+            </fieldset>
+          </div>
+          <fieldset class="opts opts--grid" aria-describedby="allergenHelp">
+              <legend class="label">Allergener i husstanden</legend>
+              <p class="opts__help" id="allergenHelp">Hårdt filter: retter med allergenet skjules helt. I appen knyttes hvert allergen til det familiemedlem det gælder — også når der ikke er børn i husstanden.</p>
+              <label class="opt"><input type="checkbox" name="allergen" value="Mælk"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Mælk</span></span></label>
+              <label class="opt"><input type="checkbox" name="allergen" value="Æg"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Æg</span></span></label>
+              <label class="opt"><input type="checkbox" name="allergen" value="Gluten"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Gluten</span></span></label>
+              <label class="opt"><input type="checkbox" name="allergen" value="Nødder"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Nødder</span></span></label>
+              <label class="opt"><input type="checkbox" name="allergen" value="Jordnødder"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Jordnødder</span></span></label>
+              <label class="opt"><input type="checkbox" name="allergen" value="Fisk"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Fisk</span></span></label>
+              <label class="opt"><input type="checkbox" name="allergen" value="Skaldyr"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Skaldyr</span></span></label>
+              <label class="opt"><input type="checkbox" name="allergen" value="Soja"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Soja</span></span></label>
+          </fieldset>
+          <div class="step__nav" style="justify-content:flex-end"><button type="button" class="btn btn--ink" data-next="1">Næste: butikker</button></div>
+        </div>
+      </section>
+
+      <!-- 02 -->
+      <section class="step" data-step="1" aria-labelledby="st1">
+        <h2 style="margin:0"><button type="button" class="step__head" data-goto="1">
+          <span class="label">02</span><span class="step__title" id="st1">Butikker &amp; postnummer</span><span class="step__sum" id="sum1"></span>
+        </button></h2>
+        <div class="step__body">
+          <div class="tfield">
+            <label class="label" for="zip">Postnummer (påkrævet)</label>
+            <input id="zip" type="text" inputmode="numeric" maxlength="4" value="8600" autocomplete="postal-code" aria-describedby="zipHint zipErr">
+            <p class="muted" id="zipHint" style="font-size:var(--fs-small)">Silkeborg · 3 butikker i nærheden</p>
+            <p class="err" id="zipErr" hidden></p>
+          </div>
+          <fieldset class="opts" id="storeSet">
+            <legend class="label">Butikker (vælg mindst én)</legend>
+            <label class="opt"><input type="checkbox" name="shop" value="Lidl Silkeborg" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Lidl Silkeborg</span></span></label>
+            <label class="opt"><input type="checkbox" name="shop" value="REMA 1000" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>REMA 1000</span></span></label>
+            <label class="opt"><input type="checkbox" name="shop" value="Netto Borgergade" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Netto Borgergade</span></span></label>
+            <p class="err" id="shopErr" hidden>Vælg mindst én butik, så gaffel kan hente priser.</p>
+          </fieldset>
+          <div class="step__nav"><button type="button" class="btn btn--line" data-next="0">Tilbage</button><button type="button" class="btn btn--ink" data-next="2">Næste: AI-motor</button></div>
+        </div>
+      </section>
+
+      <!-- 03 -->
+      <section class="step" data-step="2" aria-labelledby="st2">
+        <h2 style="margin:0"><button type="button" class="step__head" data-goto="2">
+          <span class="label">03</span><span class="step__title" id="st2">Vælg AI-motor</span><span class="step__sum" id="sum2"></span>
+        </button></h2>
+        <div class="step__body">
+          <fieldset class="opts">
+            <legend class="label">Copilot drives af</legend>
+            <label class="opt"><input type="radio" name="ai" value="Gemini Flash" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Gemini Flash</span><small>Gratis · hurtigst at komme i gang</small></span></label>
+            <label class="opt"><input type="radio" name="ai" value="Nous · OpenRouter · OpenAI"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Nous · OpenRouter · OpenAI</span><small>Brug din egen nøgle</small></span></label>
+            <label class="opt"><input type="radio" name="ai" value="Lokal Ollama"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Lokal Ollama</span><small>Kører på din egen maskine</small></span></label>
+            <label class="opt"><input type="radio" name="ai" value="Kør uden AI"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Kør uden AI</span><small>Madplan og priser virker stadig — uden Copilot</small></span></label>
+          </fieldset>
+          <fieldset class="opts">
+            <legend class="label">Proteinretning i forslagene</legend>
+            <label class="opt"><input type="radio" name="proteinpref" value="ingen præference" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Ingen præference</span><small>gaffel vælger det, der passer til ugens tilbud</small></span></label>
+            <label class="opt"><input type="radio" name="proteinpref" value="mere vegetar"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Mere vegetar</span><small>Vegetarretter vægtes først i forslagene</small></span></label>
+            <label class="opt"><input type="radio" name="proteinpref" value="mere fisk"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Mere fisk</span><small>Fiskeretter vægtes først i forslagene</small></span></label>
+            <label class="opt"><input type="radio" name="proteinpref" value="kun kød"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Kun kød og fisk</span><small>Vegetarretter udelades fra forslagene</small></span></label>
+          </fieldset>
+          <fieldset class="opts">
+            <legend class="label">Undgå i forslagene</legend>
+            <label class="opt"><input type="checkbox" name="avoid" value="suppe"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Undgå suppe</span></span></label>
+            <label class="opt"><input type="checkbox" name="avoid" value="svinekød"><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Undgå svinekød</span></span></label>
+          </fieldset>
+          <div class="step__nav"><button type="button" class="btn btn--line" data-next="1">Tilbage</button><button type="button" class="btn btn--terra" id="finish">Gør ugen klar</button></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <section class="done field-dark field-inset on-dark" id="done" aria-labelledby="doneTitle" hidden>
+    <p class="label">Opsætning gemt</p>
+    <h2 class="h2" id="doneTitle" tabindex="-1">Ugen er din.</h2>
+    <dl>
+      <div><dt class="label">Husstand</dt><dd id="dHouse"></dd></div>
+      <div><dt class="label">Butikker</dt><dd id="dShops"></dd></div>
+      <div><dt class="label">AI-motor</dt><dd id="dAi"></dd></div>
+    </dl>
+    <div class="od-cluster" style="--od-gap:16px">
+      <a class="btn btn--chalk" href="index.html">Åbn <span data-bind="week-lc">uge 45</span></a>
+      <a class="btn btn--line" href="ugestart.html">Start en ny uge</a>
+      <button type="button" class="btn btn--line" id="edit">Ret opsætning</button>
+    </div>
+  </section>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, $$ = G.$$;
+  var S = G.setup;
+  var steps = $$('.step'), cur = 0, max = 0, d = { adults: S.adults, kids: S.kids };
+  /* saved setup fills the form */
+  $('#kidName').value = S.kidName || '';
+  $('#zip').value = S.zip || '';
+  $$('input[name="filter"]').forEach(function (i) { i.checked = S.filters.indexOf(i.value) !== -1; });
+  $$('input[name="allergen"]').forEach(function (i) { i.checked = (S.allergens || []).indexOf(i.value) !== -1; });
+  $$('input[name="shop"]').forEach(function (i) { i.checked = S.shops.indexOf(i.value) !== -1; });
+  $$('input[name="ai"]').forEach(function (i) { i.checked = i.value === S.ai; });
+  $$('input[name="proteinpref"]').forEach(function (i) { i.checked = i.value === (S.protein || 'ingen præference'); });
+  $$('input[name="avoid"]').forEach(function (i) { i.checked = (S.avoid || []).indexOf(i.value) !== -1; });
+  var LIM = { adults: [1, 6], kids: [0, 6] };
+
+  function checked(name) { return $$('input[name="' + name + '"]:checked').map(function (i) { return i.value; }); }
+  function house() {
+    var kid = $('#kidName').value.trim();
+    var t = d.adults + (d.adults === 1 ? ' voksen' : ' voksne');
+    if (d.kids) t += ' + ' + d.kids + (d.kids === 1 ? ' barn' : ' børn') + (kid ? ' (' + kid + ')' : '');
+    return t;
+  }
+  function summaries() {
+    var shops = checked('shop');
+    var na = checked('allergen').length;
+    $('#sum0').textContent = house() + (na ? ' · ' + na + (na === 1 ? ' allergen' : ' allergener') : '');
+    $('#sum1').textContent = ($('#zip').value.trim() || '—') + ' · ' + shops.length + (shops.length === 1 ? ' butik' : ' butikker');
+    $('#sum2').textContent = (checked('ai')[0] || '') + (checked('proteinpref')[0] && checked('proteinpref')[0] !== 'ingen præference' ? ' · ' + checked('proteinpref')[0].toLowerCase() : '');
+  }
+  function fieldErr(input, err, msg) {
+    if (msg) { if (err) { err.textContent = msg; err.hidden = false; } if (input) input.setAttribute('aria-invalid', 'true'); }
+    else { if (err) err.hidden = true; if (input) input.removeAttribute('aria-invalid'); }
+    return !msg;
+  }
+  function vKid() { return fieldErr($('#kidName'), $('#kidErr'), d.kids > 0 && !$('#kidName').value.trim() ? 'Skriv barnets navn, så filtrene kan knyttes til barnet.' : ''); }
+  function vZip() {
+    var z = $('#zip').value.trim(), msg = '';
+    if (!/^\d{4}$/.test(z)) msg = 'Et dansk postnummer har fire cifre, fx 8600.';
+    else if (z !== '8600') msg = 'Prototypen dækker kun 8600 Silkeborg — skriv 8600 for at fortsætte.';
+    $('#zipHint').hidden = !!msg;
+    return fieldErr($('#zip'), $('#zipErr'), msg);
+  }
+  function vShops() { var ok = checked('shop').length > 0; $('#shopErr').hidden = ok; return ok; }
+  function validate(i) {
+    if (i === 0) { var k = vKid(); if (!k) $('#kidName').focus(); return k; }
+    if (i === 1) { var z = vZip(), s = vShops(); if (!z) $('#zip').focus(); return z && s; }
+    return true;
+  }
+  function show(i, focus) {
+    cur = i; if (i > max) max = i;
+    steps.forEach(function (el, k) {
+      var active = k === i, body = $('.step__body', el), head = $('.step__head', el);
+      el.classList.toggle('is-active', active);
+      body.inert = !active;
+      head.disabled = k > max;
+      if (active) head.setAttribute('aria-current', 'step'); else head.removeAttribute('aria-current');
+    });
+    $('#stepNo').textContent = i + 1;
+    $('#stepBar').style.setProperty('--p', (i + 1) / 3);
+    summaries();
+    if (focus) { var f = $('input, button', $('.step__body', steps[i])); if (f) f.focus(); }
+  }
+  function go(i) {
+    if (i > cur) { for (var k = cur; k < i; k++) { if (!validate(k)) { if (k !== cur) show(k, false); return; } } }
+    show(i, true);
+  }
+
+  $('#steps').addEventListener('click', function (e) {
+    var st = e.target.closest('[data-field]');
+    if (st) {
+      var f = st.dataset.field, v = d[f] + Number(st.dataset.d);
+      d[f] = Math.max(LIM[f][0], Math.min(LIM[f][1], v));
+      paintSteppers(); summaries(); return;
+    }
+    var n = e.target.closest('[data-next]'); if (n) { go(Number(n.dataset.next)); return; }
+    var g = e.target.closest('[data-goto]'); if (g && !g.disabled) go(Number(g.dataset.goto));
+  });
+  function paintSteppers() {
+    $('#oAdults').textContent = d.adults; $('#oKids').textContent = d.kids;
+    $$('[data-field]').forEach(function (b) {
+      var f = b.dataset.field, dir = Number(b.dataset.d);
+      b.disabled = dir < 0 ? d[f] <= LIM[f][0] : d[f] >= LIM[f][1];
+    });
+    $('#kidBlock').hidden = d.kids === 0;
+    if (d.kids === 0) fieldErr($('#kidName'), $('#kidErr'), '');
+  }
+  $('#steps').addEventListener('change', function (e) { if (e.target.name === 'shop') vShops(); summaries(); });
+  $('#steps').addEventListener('input', summaries);
+  $('#kidName').addEventListener('blur', vKid);
+  $('#zip').addEventListener('blur', vZip);
+  $('#steps').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.matches('input[type="text"]')) { e.preventDefault(); go(cur + 1 > 2 ? 2 : cur + 1); }
+  });
+
+  var finish = $('#finish');
+  function fillDone() {
+    var filters = d.kids ? checked('filter') : [];
+    var al = checked('allergen'), dh = $('#dHouse');
+    dh.textContent = house() + (filters.length ? ' · ' + filters.join(', ').toLowerCase() : '');
+    if (al.length) { var sm = document.createElement('small'); sm.textContent = ' · allergener: ' + al.join(', ').toLowerCase(); dh.appendChild(sm); }
+    $('#dShops').textContent = '8600 Silkeborg · ' + checked('shop').join(', ');
+    $('#dAi').textContent = checked('ai')[0] || '';
+  }
+  finish.addEventListener('click', function () {
+    if (!validate(0)) { show(0, false); return; }
+    if (!validate(1)) { show(1, false); return; }
+    finish.disabled = true;
+    var L = G.loader({
+      label: 'Uge ' + G.state.week + ' · opsætning',
+      steps: ['Husstand gemt', 'Butikker slås op', 'Tilbudsaviser læses', 'Fire retter sættes'],
+      ms: 700
+    });
+    L.done(function () {
+      finish.disabled = false;
+      var filters = d.kids ? checked('filter') : [];
+      /* stored for every screen and for the next Ugestart; store choice resets the weekly default */
+      G.saveSetup({ adults: d.adults, kids: d.kids, kidName: d.kids ? $('#kidName').value.trim() : '', filters: filters, allergens: checked('allergen'),
+        zip: $('#zip').value.trim(), shops: checked('shop'), ai: checked('ai')[0], weekStores: null,
+        protein: checked('proteinpref')[0] || 'ingen præference', avoid: checked('avoid') });
+      /* brugeren lander i Ugestart; toasten vises der, hvor opsætningen nu er i brug */
+      try { window.sessionStorage.setItem('gaffel:setup-just-saved', '1'); } catch (e) { /* ingen sessionStorage */ }
+      window.location.href = 'ugestart.html';
+    });
+  });
+  $('#edit').addEventListener('click', function () { $('#done').hidden = true; $('#flow').hidden = false; show(0, true); });
+
+  paintSteppers();
+  show(0, false);
+  /* uden ?done=1 kan opsætningskortet ikke nås: efter loaderen går turen til Ugestart */
+  if (new URLSearchParams(window.location.search).get('done') === '1') {
+    fillDone();
+    $('#flow').hidden = true; $('#done').hidden = false;
+    try { $('#doneTitle').focus(); } catch (e) { /* intet at fokusere */ }
+  }
+});
+</script>
+</body>
+</html>

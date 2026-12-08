@@ -213,6 +213,90 @@ Rækkefølgen er: run → min gennemgang af de syv skærme med målinger → din
 
 Rækkefølgen er: run → min gennemgang af de syv skærme med målinger → din godkendelse → først derefter kodefasen.
 
+### 1.12 Opskrifterne skrives af husstandens model — ikke af os
+
+Besluttet 2026-11-26. **Vi forfatter ikke opskrifter.** En ret i ugens plan er et *fundament*: navn, kategori, protein, køkken, tid, sværhedsgrad, sæson, børnenote, hvilke tilbudsvarer den bygger på, prisgrundlag. Ingredienser og trin skrives af husstandens model, første gang opskriften åbnes, ud fra fundamentet, opsætningen, kurven, pantry, indkøbslisten og de tilbud husstanden selv har hentet ind. Kontrakten er `{ servings, ingredients[{n,q,u,key}], steps[{t,d,timerSec}], tips[], allergens[], removed[] }`.
+
+Tre regler følger af det:
+
+1. **Allergener håndhæves efter generering.** `applyAllergenFilter` i `assets/gaffel.js` fjerner ingrediensen og rapporterer den i `removed`, som vises som "Fjernet: fløde — mælk er husstandens allergen". En prompt der beder modellen lade være, er et håb; en validator er en garanti. Samme mekanisme skal ligge server-side i den rigtige app, og et brud skal forkaste eller omskrive — ikke blot advare.
+2. **Sallings data må ikke gennem en model** (§7.8/§3.3). Salling-kilder kan informere prisvisning, men ikke prompten; generation må kun bygge på husstandens egne importerede tilbud.
+3. **Provenance er altid synlig.** "Skrevet 26. nov 11:36 · ud fra din kurv og 8 tilbud" står i `.mono` under hero i både opskriftsvisning og madlavningstilstand. En genereret opskrift uden synligt ophav er en påstand.
+
+Banken er samtidig degraderet: `opskrifter.html` hedder nu "Find en ret", står ikke i navigationen (seks punkter tilbage), har kompakte rækker og én handling pr. ret — "Vælg til <dag>". Vejen til opskriften går fra ugebrættets dag-kort: `index.html` → `opskrift.html?dag=<man|tir|…>` → `&kok=1`. To tryk.
+
+Kørt som to runs med **`nous:deepseek/deepseek-v4.1-flash-1017`**: `bb60bccb-beaf-479f-83a5-ad9a6aefe3b1` (opskriftsvisning + madlavningstilstand + degradering af banken, 5 artefakter) og `5f37b8c8-722c-4e67-a75d-b0aac8f29609` (reparation af layoutspring og note, 1 artefakt). Begge `deliverableValid: true`, modellen læst fra `data/runs/<id>/state.json`.
+
+Målt i browseren efter reparationen: `#page` er identisk i `generating` og `ready` (0 px ved 320/390/768/1280), også gennem en rigtig generering hvor loaderen løftes; fem tilstande render uden `undefined`; portionsstepper 44×44 skalerer mængder og totalpris med uændret pris pr. portion; "Byt" åbner dialog med prisdelta og rører kun én linje; allergen-kontrollen fjerner fløde og grana padano ved `Mælk`; nedtællingen går 15:00 → 14:57 → 14:55 hen over et trinskift, og ← →/Esc virker; intet vandret overløb ved 320/390/768/1280.
+
+Kendte begrænsninger i prototypen: kun seks retter har en eksempel-draft (de øvrige 42 får en tynd `synthesizeDraft` med fem linjer og ingen timers — det er stativet for "modellen skrev den", ikke færdigt indhold); `?state=generating` er forbigående, fordi den kører den simulerede generering med fuldskærmsloader i ca. fire sekunder.
+
+Rækkefølgen er: run → min gennemgang af de syv skærme med målinger → din godkendelse → først derefter kodefasen.
+
+### 1.13 Rettens navn er trykfladen — og bonen peger på ugen, ikke på en ret
+
+Besluttet 2026-11-26, efter at ugebrættet blev gennemgået på mobil. Rettens navn i `.week__name` stod som et `span` på 22 px, og det eneste klikbare var et 14 px-link under rækken. På en telefon trykker man på navnet, og der skete ingenting. Navnet er nu selv linket til `opskrift.html?dag=<dag>`, "Åbn opskrift" står under som den synlige anvisning, og begge peger samme sted. Navnet er stadig `Instrument Serif` 22 px uden understregning — det skal læses som en overskrift, ikke som et hyperlink — men har 44–54 px klikhøjde og synlig fokusring ved Tab. Samme regel i `ugestart.html`s forslagsrækker: titlen er linket, knapperne "Beholdt/Skift" er urørte, og der lægges ingen klikflade oven på dem.
+
+**Bonen får ingen opskrift-link pr. linje.** En bonlinje ("Kyllingebryst") kan høre til flere af ugens retter, så et link pr. linje ville være en påstand data ikke bærer. I stedet står ét link, "Se ugens retter", i `.receipt__meta` ved sektionens overskrift og fører til ugebrættet. Bonens geometri blev målt før og efter og er uændret: 14 linjer à 52 px, vertikal midte mellem segment og priskolonne delta 0, aritmetiklinjen 259,00 − 12,00 (3 linjer) = 247,00 intakt. Det er den rigtige byttehandel: vejen tilbage findes, men bonen mister ikke sin rytme for at få den.
+
+`inspiration.html` linker fortsat ikke til opskrifter, og det er med vilje. Inspiration er fladen hvor man bliver inspireret og vælger en ret til en dag; opskriften hører til de retter man har valgt. Et katalog-link derfra ville genindføre den opskriftsbank som §1.12 fjernede.
+
+Kørt som ét run med **`nous:deepseek/deepseek-v4.1-flash-1017`**: `ce464efc-0173-4ed0-b744-43999fba6eae`, `deliverableValid: true`, 3 artefakter (`index.html`, `ugestart.html`, `shopping.html`); `assets/gaffel.css` og `assets/gaffel.js` blev ikke rørt, og der kom ingen nye farver eller komponenter. Målt efter: 8 links i ugebrættet (navn + anvisning pr. dag, samme `dag=`-parameter), rækkehøjder 145 px uændret, navnet 54 px højt ved 390 og 44 px ved 320, forslagstitler 49–74 px med `aria-label` der nævner både dag og ret, 0 px vandret overløb ved 320/390/768/1280, og Tab + Enter fører til `opskrift.html?dag=man`.
+
+### 1.14 Coachen kan spørges inde i opskriften — og den kan ændre den
+
+Besluttet 2026-11-26. Benjamin skal kunne stille spørgsmål, mens han står på et bestemt trin, og svaret skal kunne **ændre** opskriften eller planen — ikke bare være tekst. Coachen findes nu tre steder: i opskriftsvisningen ("Spørg coachen" i `.rec__acts`), som femte kontrol i madlavningstilstandens `.cook__nav` ("Spørg coachen om trinnet", kontekstchip "Trin 2 af 4 · <ret>" der følger trinnet), og på `copilot.html` som ét forslag om en bestemt ret ("Kan jeg gøre torsdagens kylling hurtigere?") der ændrer samme udkast.
+
+Mekanikken er delt i to: et data-lag i `assets/gaffel.js` eksporteret som `G.coach` (`rawDraft`, `draft`, `getEdit`/`setEdit`, `minutesOf`, `provenance`, `promptsFor(ctx)`, `buildSpec(query, ctx)`, `thursdayAction`) og et UI-lag bygget på `.coach__*`-komponenterne. Handlinger bruger samme `{ label, run() }`-kontrakt som copilot-siden allerede havde, så en coach-ændring er den samme slags hændelse som en copilot-ændring — ikke et parallelt system. Kvitteringen erstatter knappen ("Anvendt på opskriften"), og "Fortryd" genskaber præcis den ene tidligere værdi i ti sekunder.
+
+Tre regler gælder også her: `applyAllergenFilter` kører igen efter enhver coach-ændring (målt: efter et byt af mandag og fredag blev "Fjernet: fløde og grana padano — mælk er husstandens allergen" vist for den nye ret), kvitteringen viser de **skalerede** mængder som ingredienslisten ("Fløde 190 ml → Madlavningsfløde 18 % 150 ml" ved 3 portioner), og panelets hoved med kontekstchip og luk-knap står fast, mens kun tråden scroller.
+
+**UX-dødenden rettet samme dag:** de store retkort på `index.html` havde kun "Lås op" og "Skift ret" — ingen vej ind i retten. Nu står "Se ret" som primær handling på alle fire kort (44 px, aktiv også når dagen er låst). Det var den anden flade med samme fejl; den kompakte ugebræt-række var den første (§1.13). Reglen er generel: **en flade der viser en valgt ret skal altid have en vej ind i den, og den vej skal hedde noget man kan gætte.**
+
+Kørt som tre runs, alle med **`nous:deepseek/deepseek-v4.1-flash-1017`**:
+- `465ab4cb-f572-4de5-8a20-59453aabb1c5` → `3518a3bb-b075-4efe-83eb-fd45834cac7a` (coach-UI i opskriftsvisning og kogetilstand, `deliverableValid: true`, 1 artefakt)
+- `ccffc4de-cd78-4e12-98e3-2f7807417dff` (fire målte fejl i panelet: fast hoved, slør bag bundarket, skalerede tal i kvitteringen, fokusring med mellemrum; `deliverableValid: true`, 2 artefakter)
+
+Et fjerde run med **`nous:google/gemini-4-carbon`** (`10f135ba-422c-4ee7-ab4e-27e3f3955ea3`) blev dræbt efter ca. 22 minutter: `AGENT_EXECUTION_FAILED`, `json-rpc id 4: Internal error`, `SIGTERM`, `deliverableValid: false`, 2 artefakter. Det nåede at levere "Se ret" på retkortene og hele coach-data-laget i `assets/gaffel.js` plus 37 `.coach__*`-regler i CSS'en — men ingen UI. Arbejdet blev verificeret og **genbrugt** i stedet for rullet tilbage: siderne svarede rent, `node --check` var grøn, og "Se ret" målte korrekt. Læren er, at et afbrudt run ikke er det samme som et ødelagt run — mål før du reverterer.
+
+### 1.15 3D-fladerne: tidsbåndet, tallerkenen og koreografien
+
+Besluttet 2026-12-07, efter en grill-session på planen om at færdiggøre designet før koden. Seks beslutninger blev låst: (1) en flade er færdig når Benjamin har set den ved 390 og 320, §1.15 er skrevet og der ikke står åbne kosmetiske punkter tilbage; (2) første kodewelle er kerneflowet `index` → `opskrift` → `kok` → `shopping` plus `ugestart`, mens de fire sekundære flader venter; (3) 3D færdigdesignes nu og kodes først i v2; (4) de 42 af 48 retter der kun har `synthesizeDraft` er en **dataopgave** i kodefasen, ikke en designopgave — kogetilstanden vises med `?dag=fre`, som har en fuld draft; (5) `opskrifter.html` bliver som sekundær flade uden nav-punkt (jf. §1.12); (6) ingen nye flader i v1 — ingen prisbog, indstillinger eller kvitteringshistorik.
+
+**Tidsbåndet var det største designproblem.** Før: et canvas på 620×297 i fem mørke, lodret stablede ellipser, hvor det nederste blev skåret af skærmens underkant, og hvor man ikke kunne aflæse forløbet. Efter: en flad vandret tidslinje — 688×117 ved 1280, 358×110 ved 390, 288×104 ved 320 — med fem segmenter hvis bredde følger trinnets varighed. Målt i viewBox-enheder: 63 / 118 / 196 / 137 / 63, altså cirka tre gange forskel mellem det længste og det korteste trin. Afsluttede segmenter er fyldt i terrakotta, det aktive har en hvid markør med rød spids over sig, kommende er dæmpede, og intet er skåret af. Båndet er fortsat `aria-hidden="true"`; trinnets nummer og navn findes som tekst ved siden af, så der er ingen information der kun findes i 3D.
+
+**Tallerkenen** i tom-uge-tilstanden fik en synlig oval kant med rød streg og et blødt skyggefald, en flødekarton med gavltop, rygfold og mørkeblåt mærkebånd i stedet for en kasse, og tre blade med stilk lagt oven på de øvrige ingredienser. Den statiske SVG (`staticSvgMarkup()`) blev rettet i samme run, så `prefers-reduced-motion: reduce` viser den samme karton og de samme urter — en 3D-rettelse uden den tilsvarende SVG-rettelse tæller ikke som færdig.
+
+**Koreografien** bruger kun de eksisterende tokens: segmenterne tegnes i rækkefølge med `--stagger` (60 ms) mellemrum, hvert segment fyldes over `--dur-3` (320 ms), og markøren sætter sig over det aktive trin over `--dur-2` (200 ms). Tallerkenen roterer én gang og lægger sig til ro; intet gentager sig selv, og intet kører på en timer.
+
+**Rammer der holdt, målt:** API-kontrakten er uændret — `GaffelTimeline.mount(el, stepCount, { threeSrc })` returnerer `setStep(index, immediate)` og `destroy()`, og `opskrift.html` kalder den med `draft.steps.length`; `mountPlate`/`unmountPlate` kaldes som før. Nul hex- og `rgb()`-literaler i `gaffel-timeline.js` og `gaffel-plate.js`, 0 px vandret overløb ved 320, 390 og 1280, og 0 canvas tilbage ved reduced motion (båndet bliver SVG med samme segmentbredder).
+
+**Modelerfaringen er værd at huske:** `nous:google/gemini-4-neon` og `-carbon` dræbes i ACP-laget efter ca. 40 sekunder med `agent_protocol_error` (0 artefakter, ingen filændringer). Den direkte Google-vej virker derimod: `gemini:gemini-4-neon` via `GEMINI_API_KEY` kørte to runs til `deliverableValid: true` og skrev 12,8 KB + 7,6 KB ny kode. `nous:deepseek/deepseek-v4.1-flash-1017` er fortsat standarden for mekaniske rettelser.
+
+Kørt som to runs med **`gemini:gemini-4-neon`**:
+- `56e29d9d-aa8d-468a-825c-c2cc181533da` — tidsbånd, tallerken, koreografi, reduced motion (`succeeded`, `deliverableValid: true`, 5 artefakter)
+- `df5bf744-d3cf-4b68-a3fe-e10c944a4f4c` — flødekartonen og krydderurterne, 3D og SVG (`succeeded`, `deliverableValid: true`, 2 artefakter)
+
+### 1.16 Ugebrættet stod skævt med vilje — og det blev rettet
+
+Besluttet 2026-12-07, efter Benjamin så ugebrættet på 1280 px og kaldte det "det der skrå design hvor det ikke er alignet". Årsagen var ikke tilfældig: `@media (min-width: 1024px) { .dish:nth-child(even) { padding-left: 7vw } }` skubbede hver anden række, så titlen startede på x=221 på række 1 og 3, men x=300 på række 2 og 4. Samme fr-baserede grid gjorde illustrationen 168 px på de lige rækker og 152 px på de skæve.
+
+To fejl mere fulgte af samme blok: `.dish__side` var en 3fr-kolonne på ca. 250 px, mens de tre handlinger krævede ca. 268 px — så "Skift ret" ombrydrede eller ikke alt efter hvor lang rettens titel var (mandag tre på én linje, tirsdag to plus en). Reglen er nu: **forskydningen er fjernet, illustrationen er fast 168×168 px, og handlingerne har samme form på hver række** — "Se ret" + "Lås op" på første linje, "Skift ret" på anden, styret af et grid og ikke af `flex-wrap`.
+
+Målt efter rettelsen ved 1280 px: titel x=221 på alle fire rætter, illustration 168×168 px ved x=752 på alle fire, pris x=952, og knapperne på samme koordinater på hver række. Ved 320 og 390 px: 0 px vandret overløb, titel x=20, samme knapform (illustrationen er skjult under 1024 px — eksisterende regel, ikke en ny).
+
+**Det der stadig er åbent:** stregtegningerne selv. Skålen er frontal med damp, forårsrullerne i 3/4-perspektiv, og detaljegraden er forskellig, fordi hver illustration er tegnet for sig. Det er en tegneserie-opgave med sin egen stregspecifikation — ikke en layoutopgave — og den er ikke kørt endnu.
+
+### 1.17 Illustrationen følger retten — ikke pladsen
+
+Besluttet 2026-12-07, efter Benjamin opdagede at han kunne skifte suppen ud med en pizza og beholde suppeskålen som illustration. Årsagen var ren kode: `var ART = { 1: …, 2: …, 3: …, 4: … }` var nøglet på **pladsnummeret**, og `row()` skrev `ART[d.id]` — altså på dagen, ikke på retten. Ny rækkefølge: `artFor(G.dayName(d))` slår op på rettens navn via `ART_RULES` (ti regler, prioriteret så `rulle` kommer før `kød` og `fiskefrikadel` før `kød`) og falder tilbage på `tallerken` — aldrig en tom flade.
+
+Samme run gav sættet én stregstil: ti motiver (pizza, suppe, rulle, pasta, brød, salat, fisk, kød, grønt, dessert) plus `tallerken`, alle i `viewBox="0 0 120 120"`, `fill: none`, `stroke: currentColor`, `stroke-width: 1.6`, rundede hjørner, motivet fyldende ca. 84×84 px. **Ansigterne er væk** — forårsrullen havde et lille smil i enden, hvilket var en af grundene til at sættet ikke læste som én familie.
+
+Målt efter: alle fire rætter viser nu fire forskellige motiver der passer til deres navn (skål, ruller, fad med kylling, pande med kødboller). Skiftetest kørt i browseren: mandag låst op, “Skift ret”, valgt “Pizza med salsiccia, fennikel & mozzarella” — illustrationen skiftede fra skål (`M22 49c0 25…`) til pizzasnit (`M98 51A42 25…`) i samme rendering. Aligneringen fra §1.16 holdt: titel x=221, illustration 168×168 px og samme knapgeometri på alle fire rætter ved 1280, 0 px overløb ved 320 og 390.
+
+Modellerfaring fra dagen, værd at huske: `nous:deepseek/deepseek-v4.1-flash-1017` fejlede midt på dagen med `agent_protocol_error` på to ellers ens opgaver, mens `gemini:gemini-4-neon` kørte fire runs igennem uden fejl. Nous-stien fejler altså ikke kun for `google/*`-modeller.
+
 ---
 
 ## 2. Andet guld — verificeret 2026-11-24

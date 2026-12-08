@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Inspiration</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="inspiration" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main">
+  <section class="ihero field-dark on-dark field-inset intro" aria-labelledby="iTitle">
+    <div class="ihero__top">
+      <p class="label fade" style="--i:0">Inspiration · <span id="iCount">48</span> retter</p>
+      <p class="label fade" style="--i:0"><span data-bind="week-lc">uge 45</span> · <span data-bind="week-range">2.–8. nov</span></p>
+    </div>
+    <h1 class="ihero__title" id="iTitle">
+      <span class="mask" style="--i:1"><span>Hvad har vi</span></span>
+      <span class="mask" style="--i:2"><span>lyst til i aften?</span></span>
+    </h1>
+    <div class="ihero__foot fade" style="--i:4">
+      <button type="button" class="btn btn--chalk" id="shuffle">Vis noget andet</button>
+      <p class="mononote" style="max-width:38ch">Retterne er valgt ud fra ugens aviser. Opskriften kommer først, når retten er sat på en dag.</p>
+    </div>
+    <div class="spot fade" style="--i:5" id="spot" aria-live="polite"></div>
+  </section>
+
+  <div class="wrap ibar">
+    <div class="chips" id="chips" role="group" aria-label="Filtrér inspiration"></div>
+    <p class="mononote" id="iShown"></p>
+  </div>
+
+  <div class="wrap">
+    <div id="bands"></div>
+    <div class="bank__foot">
+      <button type="button" class="btn btn--line" id="more">Vis flere</button>
+      <p class="mononote" id="bandNote"></p>
+    </div>
+  </div>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, esc = G.esc, fmt = G.fmt;
+  var bands = $('#bands'), chips = $('#chips'), spot = $('#spot'), more = $('#more'), note = $('#bandNote'), iShown = $('#iShown');
+  var season = 'alle', mood = 'aftensmad', per = 3, page = 3;
+
+  var SEASON_CHIPS = [['alle', 'Alle']].concat(Object.keys(G.SEASONS).map(function (k) { return [k, G.SEASONS[k]]; }));
+  var MOOD_CHIPS = [['aftensmad', 'Aftensmad'], ['hurtigt', 'Hurtigt'], ['boernevenlig', 'Til Sommer (børnevenlig)']];
+
+  var ACCENT = { 'kød': 'terra', 'fisk': 'blue', 'pizza': 'clay', 'burger': 'ochre', 'salat': 'sage', 'suppe': 'ochre', 'gryde': 'terra', 'vegetar': 'sage', 'pasta': 'ochre', 'bradret': 'blue' };
+  function accentOf(r) { return 'var(--' + (ACCENT[r.cat] || 'ochre') + ')'; }
+
+  function inSeason(r) { return season === 'alle' || (r.season || []).indexOf(season) !== -1; }
+  function inMood(r) {
+    if (mood === 'hurtigt') return r.minutes <= 30;
+    if (mood === 'boernevenlig') return G.kidFriendly(r);
+    return true;
+  }
+  function pool() { return G.allRecipes().filter(function (r) { return inSeason(r) && inMood(r); }); }
+
+  function character(r) {
+    var m = G.offerMatches(r);
+    var cheap = r.base.lidl <= r.base.rema ? 'Lidl' : 'REMA 1000';
+    if (m.length) return m.slice(0, 3).map(function (it) { return it.name.toLowerCase(); }).join(', ') + ' — billigst hos ' + cheap;
+    var words = r.name.split(' med ')[1];
+    return (words ? words : G.CATS[r.cat] + ' til ' + (G.SEASONS[(r.season || ['forar'])[0]] || 'ugen').toLowerCase()) + ' — billigst hos ' + cheap;
+  }
+
+  function card(r) {
+    var save = G.saveOf(r);
+    return '<article class="icard" data-id="' + esc(r.id) + '" style="--accent:' + accentOf(r) + '">' +
+      '<span class="icard__cap" aria-hidden="true">' + esc(r.name.charAt(0)) + '</span>' +
+      '<h3 class="icard__name">' + esc(r.name) + '</h3>' +
+      '<p class="label muted">' + esc(G.CUISINES[r.cuisine]) + ' · ' + r.minutes + ' min · ' + esc(G.PROTEINS[r.protein]) + '</p>' +
+      '<p class="icard__char">' + esc(character(r)) + '</p>' +
+      '<div class="icard__foot">' +
+        '<p class="price">' + fmt(r.base[G.state.store]) + ' <small>KR</small></p>' +
+        (save ? '<span class="chip" data-tone="ochre">Avistilbud</span>' : '') +
+        '<button type="button" class="btn btn--line btn--small" data-act="add">Tilføj til ugen</button>' +
+      '</div></article>';
+  }
+
+  function renderChips() {
+    chips.innerHTML =
+      '<div class="chips__row">' + SEASON_CHIPS.map(function (c) {
+        return '<button type="button" class="chipbtn" data-season="' + c[0] + '" aria-pressed="' + (season === c[0]) + '">' + esc(c[1]) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="chips__row">' + MOOD_CHIPS.map(function (c) {
+        return '<button type="button" class="chipbtn" data-mood="' + c[0] + '" aria-pressed="' + (mood === c[0]) + '">' + esc(c[1]) + '</button>';
+      }).join('') + '</div>';
+  }
+
+  function render() {
+    var list = pool();
+    bands.innerHTML = G.CAT_ORDER.map(function (cat) {
+      var rs = list.filter(function (r) { return r.cat === cat; });
+      if (!rs.length) return '';
+      var vis = rs.slice(0, page);
+      return '<section class="band" aria-labelledby="band-' + cat + '">' +
+        '<div class="band__head"><h2 class="band__title" id="band-' + cat + '">' + esc(G.CATS[cat]) + '</h2>' +
+          '<p class="label muted">' + rs.length + (rs.length === 1 ? ' ret' : ' retter') + '</p></div>' +
+        '<div class="band__cards">' + vis.map(card).join('') + '</div></section>';
+    }).join('') || '<p class="brow__none">Ingen retter matcher filtrene endnu.</p>';
+    var full = G.CAT_ORDER.some(function (cat) {
+      return list.filter(function (r) { return r.cat === cat; }).length > page;
+    });
+    more.hidden = !full;
+    note.textContent = 'Viser op til ' + page + ' retter pr. kategori · ' + list.length + ' matcher filtrene';
+    iShown.textContent = list.length + ' af ' + G.allRecipes().length + ' retter';
+  }
+
+  function shuffle() {
+    var list = pool();
+    if (!list.length) return;
+    var r = list[Math.floor(Math.random() * list.length)];
+    var save = G.saveOf(r);
+    spot.style.setProperty('--accent', accentOf(r));
+    spot.innerHTML = '<p class="label">Overrask mig</p>' +
+      '<h2 class="spot__name">' + esc(r.name) + '</h2>' +
+      '<p class="label muted">' + esc(G.CATS[r.cat]) + ' · ' + esc(G.CUISINES[r.cuisine]) + ' · ' + r.minutes + ' min · ' + esc(G.PROTEINS[r.protein]) + '</p>' +
+      '<p class="spot__char">' + esc(character(r)) + '</p>' +
+      '<div class="spot__foot"><p class="price">' + fmt(r.base[G.state.store]) + ' <small>KR</small></p>' +
+        (save ? '<span class="chip" data-tone="ochre">Avistilbud · spar ' + fmt(save) + ' kr</span>' : '') +
+        '<button type="button" class="btn btn--chalk btn--small" data-spot-add="' + esc(r.id) + '">Tilføj til ugen</button></div>';
+  }
+
+  function addToWeek(id, opener) {
+    var rec = G.recipeById(id); if (!rec) return;
+    G.askDay({ title: 'Tilføj “' + rec.name.split(' med ')[0] + '” til', onPick: function (day) {
+      var d = G.DISHES.filter(function (x) { return x.key === day; })[0];
+      if (!d) return;
+      var res = G.setDayRecipe(d, rec.id);
+      if (!res.ok) {
+        if (res.lockedBy) G.toast(G.lockedNote(d, res.lockedBy), { label: 'Lås op', href: 'index.html' });
+        return;
+      }
+      G.toast(d.dayFull + ' er nu “' + rec.name.split(' med ')[0] + '” · ' + fmt(rec.base[G.state.store]) + ' kr');
+      var back = opener && document.contains(opener) ? opener :
+        (document.querySelector('.icard[data-id="' + esc(rec.id) + '"] [data-act="add"]') || document.querySelector('[data-spot-add="' + esc(rec.id) + '"]'));
+      if (back && back.focus) back.focus();
+    } });
+  }
+
+  chips.addEventListener('click', function (e) {
+    var b = e.target.closest('.chipbtn'); if (!b) return;
+    if (b.dataset.season) season = b.dataset.season; else if (b.dataset.mood) mood = b.dataset.mood;
+    page = per; renderChips(); render();
+  });
+  more.addEventListener('click', function () { page += per; render(); });
+  $('#shuffle').addEventListener('click', shuffle);
+  document.addEventListener('click', function (e) {
+    var add = e.target.closest('[data-act="add"]');
+    if (add) { addToWeek(add.closest('.icard').dataset.id, add); return; }
+    var sa = e.target.closest('[data-spot-add]');
+    if (sa) addToWeek(sa.dataset.spotAdd, sa);
+  });
+
+  $('#iCount').textContent = G.allRecipes().length;
+  G.on(function () { render(); });
+  renderChips(); render(); shuffle();
+});
+</script>
+</body>
+</html>
