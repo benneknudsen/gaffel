@@ -36,3 +36,6 @@ receipts/
 .DS_Store
 coverage/
 *.log
+
+# TypeScript build info
+*.tsbuildinfo

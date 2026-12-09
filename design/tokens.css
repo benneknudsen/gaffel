@@ -1,0 +1,88 @@
+/* Gaffel — design tokens.
+   Kopieret 1:1 fra prototypens :root (design/reference/assets/gaffel.css:26–58).
+   Dette er den eneste farvekilde: ingen hex- eller rgb()-literaler uden for denne fil. */
+
+:root {
+  /* colour */
+  --chalk: #F3EEE5;
+  --paper: #FBF8F3;
+  --espresso: #21140E;
+  --ink: #21140E;
+  --ink-2: #64534A;
+  --terra: #B8492C;
+  --clay: #8C3320;
+  --sage: #55694C;
+  --ochre: #B9852A;
+  --ochre-ink: #7F560B;
+  --blue: #4A657D;
+  --terra-tint: #F1D9CF;
+  --sage-tint: #DDE3D5;
+  --ochre-tint: #F0E2C4;
+  --blue-tint: #D9E1E7;
+  --clay-tint: #EBCFC6;
+  --line: rgba(33,20,14,.16);
+  --line-inv: rgba(243,238,229,.24);
+
+  /* type */
+  --serif: "Instrument Serif", "Times New Roman", serif;
+  --sans: "Schibsted Grotesk", "Helvetica Neue", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --fs-label: 12px;
+  --fs-small: 14px;
+  --fs-body: 17px;
+  --fs-lead: 20px;
+  --fs-dish: clamp(30px, 3.6vw, 60px);
+  --fs-h2: clamp(40px, 5.6vw, 96px);
+  --fs-hero: clamp(44px, 6.4vw, 112px);
+  --fs-mark: 17vw;
+
+  /* space (4/8 rhythm) */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+  --s9: 96px;
+  --s10: 128px;
+  --gutter: clamp(20px, 5vw, 96px);
+
+  /* shape + depth */
+  --r-pill: 999px;
+  --r-field: 28px;
+  --r-soft: 20px;
+  --r-small: 12px;
+  --shadow: 0 24px 60px -28px rgba(33,20,14,.38);
+  --shadow-lift: 0 16px 32px -18px rgba(33,20,14,.45);
+
+  /* motion */
+  --ease: cubic-bezier(.16,1,.3,1);
+  --ease-in: cubic-bezier(.7,0,.84,0);
+  --ease-back: cubic-bezier(.34,1.56,.64,1);
+  /* bevægelsessystemet: fire varigheder og to kurver. Interaktionspunkterne henter herfra — ingen løse ms i reglerne. */
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+  --dur-4: 480ms;
+  --ease-out: cubic-bezier(.16,1,.3,1);
+  --ease-in-out: cubic-bezier(.45,0,.55,1);
+  /* koreografi: fast forskydning og et fast løft, så de fem punkter deler samme rytme */
+  --answer-delay: 80ms;
+  --dur-rm: 100ms;
+  --t-fast: 180ms;
+  --t-ui: 280ms;
+  --t-reveal: 700ms;
+  --t-mask: 900ms;
+  --stagger: 60ms;
+  --intro-step: 80ms;
+
+  /* afledte tekstfarver på tint — prototypens .chip[data-tone]-regler,
+     flyttet hertil så globals.css ikke bærer hex-literaler (HANDOFF §2) */
+  --chip-sage: #33422D;
+  --chip-ochre: #5E3F06;
+  --chip-clay: #6B2415;
+  --chip-blue: #2D4257;
+  --chip-terra: #7A2B16;
+}
