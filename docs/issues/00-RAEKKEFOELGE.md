@@ -16,6 +16,15 @@ Rækkefølgen begrundet: 01 gør 02 mulig (stack låst, tokens, CSS-lag); 02 eta
 (`DISHES`, opskriftsbank, uge-state, priser) som 03–06 genbruger; 03 før 04 fordi kogetilstanden
 bygger på samme rute og draft-model; 05 før 06 fordi ugestartens "Lås ugen" navigerer til `/indkoeb`.
 
+## Status
+
+| Issue | GitHub | Tilstand |
+|---|---|---|
+| `01-scaffold.md` | #2 | ✅ merget i PR [#8](https://github.com/benneknudsen/gaffel/pull/8) (`a9f03ec`) |
+| `07-ci.md` | #9 | ✅ merget i PR [#10](https://github.com/benneknudsen/gaffel/pull/10) (`0a75be2`) |
+| `02-index-ugeoverblik.md` | #3 | ⏳ næste |
+| `03`–`06` | #4–#7 | ⏳ venter på #3 |
+
 ## Holdt ude af welle 1 — med vilje
 
 - **3D-mounts** (`GaffelPlate`/`GaffelTimeline` med three.js): beslutninger §1.15 punkt 3 sætter
