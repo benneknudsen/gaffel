@@ -1,0 +1,1163 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Opskrift</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="opskrift" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main">
+  <div id="page"></div>
+  <section class="cook on-dark" id="cook" aria-label="Madlavning" hidden></section>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, esc = G.esc, fmt = G.fmt, icon = G.icon;
+  var qs = new URLSearchParams(window.location.search);
+  var dayParam = (qs.get('dag') || '').trim().toLowerCase();
+  var forced = (qs.get('state') || '').trim().toLowerCase();
+  var wantsCook = qs.get('kok') === '1';
+  var page = $('#page'), cookEl = $('#cook');
+  var VALID_STATES = ['idle', 'generating', 'ready', 'failed', 'noai'];
+  var DAY_FULL = { man: 'mandag', tir: 'tirsdag', ons: 'onsdag', tor: 'torsdag', fre: 'fredag', lor: 'lørdag', son: 'søndag' };
+
+  var dish = findDish(dayParam);
+  var rec = null, draft = null, stats = null, offers = 0;
+  var state = 'idle', listOnly = false, swaps = {}, portions = G.householdSize();
+  var writtenAt = new Date();
+  var curWeek = G.state.week;
+
+  function findDish(p) {
+    if (!p) return null;
+    return G.DISHES.filter(function (d) {
+      return d.key === p || d.day.toLowerCase() === p || DAY_FULL[d.key] === p;
+    })[0] || null;
+  }
+  /* the coach owns the draft: its edits and its allergen filter are the single source for this view */
+  function draftOf(r) {
+    if (!r) return null;
+    if (G.coach) { var cd = G.coach.draft(r.id); if (cd) return cd; }
+    return G.recipeDraft(r.id) || G.synthesizeDraft(r.id);
+  }
+  function minutesNow() { return (G.coach && rec) ? G.coach.minutesOf(rec) : (rec ? rec.minutes : 0); }
+  function resolveState() {
+    if (VALID_STATES.indexOf(forced) !== -1) return forced;
+    if (G.setup.ai === 'Kør uden AI') return 'noai';
+    return draft ? 'ready' : 'idle';
+  }
+  function reload() {
+    rec = dish ? (G.dayRecipe(dish) || G.recipeById(dish.def)) : null;
+    draft = draftOf(rec);
+    stats = G.weekContextStats();
+    offers = stats.offerCount;
+    swaps = {};
+    state = resolveState();
+    render();
+    if (coachOpen) renderCoachCtx();
+  }
+
+  /* ───────── copy helpers ───────── */
+  function kidName() { return G.setup.kidName || 'barnet'; }
+  function pad(n) { return ('0' + n).slice(-2); }
+  function stamp() {
+    var d = writtenAt;
+    var mon = d.toLocaleDateString('da-DK', { month: 'short' }).replace('.', '');
+    return d.getDate() + '. ' + mon + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function provText() {
+    return 'Skrevet ' + stamp() + ' · ud fra din kurv' + (offers ? ' og ' + offers + ' tilbud' : '');
+  }
+  function metaLine() {
+    return [G.CATS[rec.cat], minutesNow() + ' min', G.PROTEINS[rec.protein], G.CUISINES[rec.cuisine], G.DIFFS[rec.difficulty]]
+      .filter(Boolean).map(function (s) { return esc(s); }).join(' · ');
+  }
+  function bar(w, h) {
+    return '<span class="skel" style="width:' + w + '%' + (h ? ';height:' + h + 'px' : '') + '"></span>';
+  }
+  function deltaSum() {
+    var s = Number(draft && draft.swapDelta) || 0;
+    Object.keys(swaps).forEach(function (k) { s += Number(swaps[k].delta) || 0; });
+    return G.round2(s);
+  }
+  function baseServings() { return (draft && draft.servings) || rec.servings || 4; }
+  function totalPrice() { return G.recipeTotalPrice(rec, portions, deltaSum(), G.state.store); }
+  function portionPrice() { return G.recipePortionPrice(rec, G.state.store); }
+
+  /* the coach panel must quote the same amounts the ingredient list shows: scaled to the chosen portions */
+  function shownQty(q, u) { return G.fmtQty(G.scaleQty(q, u, portions, baseServings()), u); }
+  function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function specQtyPairs(spec) {
+    var pairs = [];
+    if (!spec) return pairs;
+    if (spec.kind === 'swap-ing') {
+      var raw = COACH.rawDraft(rec.id);
+      var cur = raw && raw.ingredients[spec.ingIndex];
+      if (cur) pairs.push({ q: cur.q, u: cur.u });
+      if (spec.nextIng) pairs.push({ q: spec.nextIng.q, u: spec.nextIng.u });
+    } else if (spec.kind === 'add-dairy-ing' && spec.ing) {
+      pairs.push({ q: spec.ing.q, u: spec.ing.u });
+    }
+    return pairs;
+  }
+  /* one pass over the sentence, so an already scaled amount is never scaled a second time */
+  function scaledSpecText(spec, text) {
+    var out = String(text == null ? '' : text), map = {}, keys = [];
+    specQtyPairs(spec).forEach(function (p) {
+      var base = G.fmtQty(p.q, p.u), shown = shownQty(p.q, p.u);
+      if (base !== shown) { map[base] = shown; keys.push(base); }
+    });
+    if (!keys.length) return out;
+    keys.sort(function (a, b) { return b.length - a.length; });
+    return out.replace(new RegExp(keys.map(escRe).join('|'), 'g'), function (m) { return map[m]; });
+  }
+
+  /* ───────── markup ───────── */
+  function heroHtml() {
+    return '<header class="rec__head">' +
+      '<a class="link rec__back" href="index.html"><span aria-hidden="true">←</span> Ugeoverblik</a>' +
+      '<p class="rec__when">' + esc(dish.dayFull) + ' · uge ' + G.state.week + '</p>' +
+      '<h1 class="rec__title">' + esc(rec.name) + '</h1>' +
+      '<p class="rec__meta label">' + metaLine() + '</p>' +
+      /* the kid line belongs to the left column when ready; the ghost keeps the box below instead */
+      (state !== 'ready' && state !== 'generating' && rec.kid ? '<p class="rec__kidline"><span class="label">Til ' + esc(kidName()) + '</span>' + esc(rec.kid) + '</p>' : '') +
+    '</header>';
+  }
+
+  /* the provenance line exists in both states so the skeleton keeps the ready layout's height */
+  function provHtml(ghost) {
+    return '<div class="rec__prov"' + (ghost ? ' aria-hidden="true"' : '') + '>' +
+      '<p' + (ghost ? ' class="skeltext"' : '') + '>' + esc(provText()) + '</p>' +
+      (ghost
+        ? '<span class="skel rec__regenghost"></span>'
+        : '<button type="button" class="link rec__regen" data-act="regen">Regenerér</button>') +
+      '</div>';
+  }
+
+  function portionsHtml(ghost) {
+    var base = baseServings();
+    var line = 'Skrevet til ' + base + ' personer' + (portions !== base ? ' · vises til ' + portions : '');
+    return '<section class="rec__block" aria-labelledby="portLbl">' +
+      '<div class="rec__portions">' +
+        '<p class="label" id="portLbl">Portioner</p>' +
+        (ghost
+          ? '<span class="skel" style="width:120px;height:44px" aria-hidden="true"></span>'
+          : '<div class="stepper" role="group" aria-label="Antal portioner">' +
+              '<button type="button" data-act="less" aria-label="Færre portioner"' + (portions <= 1 ? ' disabled' : '') + '>−</button>' +
+              '<output id="portionNo" aria-live="polite">' + portions + '</output>' +
+              '<button type="button" data-act="more" aria-label="Flere portioner"' + (portions >= 8 ? ' disabled' : '') + '>+</button>' +
+            '</div>') +
+      '</div>' +
+      '<p class="mononote' + (ghost ? ' skeltext' : '') + '">' + esc(line) + '</p>' +
+    '</section>';
+  }
+
+  function ingListHtml(list, ghost, noSwap) {
+    var base = baseServings();
+    return '<ul class="ings" aria-label="Ingredienser">' + list.map(function (ing, i) {
+      var st = G.ingredientStatus(ing);
+      var label = swaps[i] ? swaps[i].label : ing.n;
+      var q = G.scaleQty(ing.q, ing.u, portions, base);
+      var action = '';
+      if (!noSwap) {
+        action = (ing.key && !ghost)
+          ? '<button type="button" class="ing__swap" data-act="swap" data-i="' + i + '">Byt</button>'
+          : '<span class="ing__swap" aria-hidden="true" style="visibility:hidden;display:block"></span>';
+      }
+      return '<li class="ing" data-i="' + i + '">' +
+        '<span class="ing__q">' + (ghost ? bar(58) : esc(G.fmtQty(q, ing.u))) + '</span>' +
+        '<span class="ing__n">' + (ghost ? bar(62) : esc(label)) + '</span>' +
+        '<span class="ing__state" data-state="' + st.code + '">' + (ghost ? bar(74) : icon(st.icon) + esc(st.label)) + '</span>' +
+        action +
+      '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function ingBlock(list, ghost) {
+    return '<section class="rec__block" aria-labelledby="ingLbl">' +
+      '<div class="rec__blockhead"><p class="label" id="ingLbl">Ingredienser</p>' +
+        '<p class="mononote">' + (ghost ? bar(30) : portions + (portions === 1 ? ' person' : ' personer')) + '</p></div>' +
+      ingListHtml(list, ghost, false) +
+    '</section>';
+  }
+
+  function noticeHtml(ghost) {
+    if (!draft || !draft.removed || !draft.removed.length) return '';
+    if (ghost) {
+      return '<div class="rec__notice" aria-hidden="true"><p class="label">' + bar(24) + '</p><p>' + bar(84) + '</p></div>';
+    }
+    return '<div class="rec__notice" data-tone="terra">' +
+      '<p class="label">Allergener</p><p>' + esc(G.allergenNoticeText(draft.removed)) + '</p></div>';
+  }
+
+  function kidBoxHtml(ghost) {
+    if (!rec.kid) return '';
+    return '<div class="rec__kid"><p class="label">Til barnet</p><p' + (ghost ? ' class="skeltext"' : '') + '>' + esc(rec.kid) + '</p></div>';
+  }
+
+  function actsHtml() {
+    if (state === 'ready') {
+      return '<div class="rec__acts">' +
+        '<button type="button" class="btn btn--terra" data-act="start">Start madlavning</button>' +
+        '<button type="button" class="btn btn--line" data-act="coach" aria-haspopup="dialog">Spørg coachen</button>' +
+        '<button type="button" class="btn btn--line" data-act="regen">Skriv en ny version</button></div>';
+    }
+    if (state === 'idle') {
+      return '<div class="rec__acts">' +
+        '<button type="button" class="btn btn--terra" data-act="write">Skriv opskriften</button>' +
+        '<a class="btn btn--line" href="ugestart.html">Retten er forkert — vælg en anden</a></div>';
+    }
+    if (state === 'failed') {
+      return '<div class="rec__acts">' +
+        '<button type="button" class="btn btn--terra" data-act="retry">Prøv igen</button>' +
+        (listOnly ? '' : '<button type="button" class="btn btn--line" data-act="list">Vis kun varelisten</button>') +
+        '</div>';
+    }
+    return '';
+  }
+
+  function ghostActs() {
+    return '<div class="rec__acts" aria-hidden="true">' +
+      '<button type="button" class="btn btn--terra" data-act="start" disabled>' + bar(34) + '</button>' +
+      '<button type="button" class="btn btn--line" disabled>' + bar(46) + '</button></div>';
+  }
+
+  /* the timing note only makes sense where steps with timers are actually on screen */
+  function showsTimes() {
+    if (!(state === 'ready' || state === 'generating')) return false;
+    if (!draft || !draft.steps) return false;
+    return draft.steps.some(function (s) { return Number(s.timerSec) > 0; });
+  }
+
+  function notesHtml(ghost) {
+    var rows = [
+      minutesNow() + ' min i alt' + (draft && draft.steps ? ' · ' + draft.steps.length + ' trin' : '')
+    ];
+    if (showsTimes()) rows.push('Tiderne er vejledende');
+    if (ghost || state === 'ready') rows.push('Priser hos ' + (G.STORES[G.state.store].full || G.STORES[G.state.store].name));
+    return '<div class="rec__notes">' + rows.map(function (r) {
+      return '<p' + (ghost ? ' class="skeltext"' : '') + '>' + esc(r) + '</p>';
+    }).join('') + '</div>';
+  }
+
+  function sideHtml(ghost) {
+    return '<aside class="rec__side" aria-label="Pris og handlinger">' +
+      '<div class="rec__price">' +
+        '<p class="label">' + (state === 'idle' ? 'Grundpris' : 'I alt') + ' · ' + portions + (portions === 1 ? ' person' : ' personer') + '</p>' +
+        '<p class="price">' + (ghost ? '<span class="skel" style="width:70%;height:1em"></span>' : '<span class="num" id="recTotal">' + fmt(totalPrice()) + '</span> <small>KR</small>') + '</p>' +
+        '<p class="rec__perportion' + (ghost ? ' skeltext' : '') + '" id="recPer">' + fmt(portionPrice()) + ' kr pr. portion · grundpris</p>' +
+      '</div>' +
+      (ghost ? ghostActs() : actsHtml()) +
+      notesHtml(ghost) +
+    '</aside>';
+  }
+
+  function dockHtml() {
+    return '<div class="rec__dock"><p class="num"><span id="dockTotal">' + fmt(totalPrice()) + '</span> kr</p>' +
+      '<button type="button" class="btn btn--terra" data-act="start">Start madlavning</button></div>';
+  }
+
+  function emptyHtml() {
+    var key = DAY_FULL[dayParam] || (dayParam && DAY_FULL[dayParam.slice(0, 3)]);
+    var title = key ? 'Der er ingen ret på ' + key + ' endnu.' : 'Der er ingen ret på denne dag endnu.';
+    return '<section class="phead intro" aria-labelledby="emptyT">' +
+      '<p class="label fade" style="--i:0">Opskrift</p>' +
+      '<h1 class="phead__title" id="emptyT">' + esc(title) + '</h1>' +
+      '<p class="phead__lead fade" style="--i:2">Vælg en ret til aftenen i ugestart, så skriver gaffel opskriften første gang, du åbner den.</p>' +
+      '<div class="od-cluster fade" style="--i:3;--od-gap:16px"><a class="btn btn--ink" href="ugestart.html">Vælg en ret</a>' +
+        '<a class="btn btn--line" href="index.html">Se ugen</a></div>' +
+    '</section>';
+  }
+
+  function render() {
+    document.body.classList.toggle('has-dock', state === 'ready');
+    if (!dish || !rec) { page.innerHTML = emptyHtml(); return; }
+    var ghost = state === 'generating';
+    var html = heroHtml();
+    if (state === 'ready' || ghost) html += provHtml(ghost);
+    var left = '';
+    if (state === 'idle') {
+      left = '<section class="rec__block"><p class="rec__lead">Opskriften er ikke skrevet endnu. Din Copilot skriver den ud fra det, du har hjemme, det der står på listen, og ugens tilbud.</p>' +
+        '<p class="rec__ctx">' + esc(stats.summary) + '</p></section>';
+    } else if (state === 'noai') {
+      left = '<section class="rec__block"><p class="rec__lead">Din opsætning kører uden AI. Varelisten og priserne virker stadig.</p></section>' +
+        ingBlock(G.foundationIngredients(rec), false);
+    } else if (state === 'failed') {
+      left = listOnly
+        ? '<section class="rec__block">' + '<div class="rec__blockhead"><p class="label">Vareliste</p><p class="mononote">uden trin</p></div>' +
+            ingListHtml(G.foundationIngredients(rec), false, true) + '</section>'
+        : '<div class="rec__fail"><h2>Kunne ikke skrive opskriften lige nu.</h2>' +
+            '<p class="muted">Din kurv og dine priser er intakte. Prøv igen om et øjeblik.</p></div>';
+    } else {
+      left = portionsHtml(ghost) + ingBlock(draft.ingredients, ghost) + noticeHtml(ghost) + kidBoxHtml(ghost);
+    }
+    html += '<div class="rec__grid' + (ghost ? ' is-ghost' : '') + '"' + (state === 'generating' ? ' aria-busy="true"' : '') + '>' +
+      '<div class="rec__left">' + left + '</div>' + sideHtml(ghost) + '</div>';
+    if (state === 'ready') html += dockHtml();
+    page.innerHTML = html;
+  }
+
+  /* ───────── price repaint (only the line and the total change on a swap) ───────── */
+  function paintPrice() {
+    var t = fmt(totalPrice());
+    var el = $('#recTotal'); if (el) el.textContent = t;
+    var dock = $('#dockTotal'); if (dock) dock.textContent = t;
+    var per = $('#recPer'); if (per) per.textContent = fmt(portionPrice()) + ' kr pr. portion · grundpris';
+  }
+
+  /* ───────── dialogs (same pattern as G.openRecipeForm) ───────── */
+  function ensureDialog(id, cls) {
+    var el = document.getElementById(id);
+    if (!el) {
+      el = document.createElement('dialog');
+      el.id = id; el.className = 'dlg ' + (cls || '');
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+
+  function openSwap(i) {
+    if (!draft || !draft.ingredients[i] || !draft.ingredients[i].key) return;
+    var ing = draft.ingredients[i];
+    var alts = G.ingredientSwaps(ing.key);
+    var opener = document.activeElement;
+    var dlg = ensureDialog('swapDlg', 'dlg--edit');
+    dlg.innerHTML = '<form method="dialog" class="dlg__inner">' +
+      '<header class="dlg__head"><p class="label">Byt “' + esc(ing.n) + '”</p>' +
+        '<button type="button" class="dlg__x" data-close aria-label="Luk">×</button></header>' +
+      '<div class="alts">' + alts.map(function (a, k) {
+        var d = (a.delta[G.state.store] || 0) * portions / baseServings();
+        return '<button type="button" class="alt" data-alt="' + k + '"><span class="alt__name">' + esc(a.n) + '</span>' +
+          '<span class="alt__meta"><span class="chip" data-tone="' + (d > 0 ? 'ochre' : (d < 0 ? 'sage' : '')) + '">' + G.diff(d) + '</span></span></button>';
+      }).join('') + '</div>' +
+      '<div class="tfield"><label class="label" for="swapOwn">Skriv selv</label>' +
+        '<input id="swapOwn" type="text" placeholder="Fx pastinakker" autocomplete="off"></div>' +
+      '<div class="dlg__nav"><button type="button" class="btn btn--line btn--small" data-close>Annuller</button>' +
+        '<button type="button" class="btn btn--ink btn--small" data-save>Byt</button></div>' +
+    '</form>';
+    dlg.onclick = function (e) {
+      var alt = e.target.closest('[data-alt]');
+      if (alt) {
+        var a = alts[Number(alt.dataset.alt)];
+        dlg.close();
+        applySwap(i, a.n, a.delta[G.state.store] || 0);
+        return;
+      }
+      if (e.target.closest('[data-close]')) { dlg.close(); return; }
+      if (!e.target.closest('[data-save]')) return;
+      var own = dlg.querySelector('#swapOwn').value.trim();
+      if (!own) { dlg.querySelector('#swapOwn').focus(); return; }
+      dlg.close();
+      applySwap(i, own, 0);
+    };
+    dlg.onclose = function () {
+      var back = page.querySelector('.ing[data-i="' + i + '"] .ing__swap');
+      if (back) back.focus({ preventScroll: true });
+      else if (opener && opener !== document.body && document.contains(opener) && typeof opener.focus === 'function') opener.focus();
+    };
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    var f = dlg.querySelector('[data-alt]'); if (f) f.focus();
+  }
+
+  function applySwap(i, label, delta) {
+    swaps[i] = { label: label, delta: delta };
+    var cell = page.querySelector('.ing[data-i="' + i + '"] .ing__n');
+    if (cell) cell.textContent = label;
+    paintPrice();
+  }
+
+  /* ───────── coachen: panel, svar og handlinger ───────── */
+  /* answers are example output; every action mutates the real draft through G.coach.setEdit */
+  var COACH = G.coach;
+  var COACH_GLYPH = '<svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12.5c0 3.6-3.6 6.5-8 6.5-.9 0-1.8-.1-2.6-.4L5 20l1.1-3.1A6.2 6.2 0 0 1 4 12.5C4 8.9 7.6 6 12 6s8 2.9 8 6.5Z"/></svg>';
+  var coachEl = null, coachOpen = false, coachOpener = null, coachSeq = 0;
+  var coachClosing = false, coachCloseSeq = 0;
+  var coachScrim = null;
+  var coachActs = {}, coachUndos = {}, coachPrompts = [], coachTimers = [];
+
+  function inCook() { return document.body.classList.contains('is-cook'); }
+  function announceCoach(msg) { var l = coachEl && coachEl.querySelector('#coachLive'); if (l) l.textContent = msg; }
+  function activeAllergens() { return (G.setup.allergens || []).map(function (a) { return String(a).toLowerCase(); }); }
+  /* an ingredient or a suggestion that names an allergen the household avoids */
+  function allergenIn(ing) {
+    var list = activeAllergens();
+    if (!list.length || !ing) return null;
+    var tags = G.detectIngredientAllergens(ing);
+    for (var i = 0; i < tags.length; i++) { if (list.indexOf(tags[i].toLowerCase()) !== -1) return tags[i]; }
+    return null;
+  }
+  function allergenInText(s) { return allergenIn({ n: String(s || '') }); }
+
+  function buildCoach() {
+    /* the veil sits under the bottom sheet only; the stylesheet removes it from 900px */
+    coachScrim = document.createElement('div');
+    coachScrim.className = 'coach__scrim';
+    coachScrim.hidden = true;
+    coachScrim.setAttribute('aria-hidden', 'true');
+    coachScrim.addEventListener('click', function () { closeCoach(); });
+    document.body.appendChild(coachScrim);
+    coachEl = document.createElement('aside');
+    coachEl.className = 'sheet coach';
+    coachEl.id = 'coach';
+    coachEl.hidden = true;
+    coachEl.setAttribute('role', 'dialog');
+    coachEl.setAttribute('aria-modal', 'false');
+    coachEl.setAttribute('aria-labelledby', 'coachEyebrow');
+    coachEl.innerHTML =
+      '<header class="coach__head">' +
+        '<div>' +
+          '<p class="label coach__eyebrow" id="coachEyebrow">Coachen</p>' +
+          '<p class="chip coach__ctx" id="coachCtx"></p>' +
+        '</div>' +
+        '<button type="button" class="dlg__x coach__close" data-coach="close" aria-label="Luk coachen">×</button>' +
+      '</header>' +
+      '<div class="coach__thread" id="coachThread"></div>' +
+      '<div class="coach__prompts prompts" id="coachPrompts"></div>' +
+      '<p class="coach__receipt" id="coachNote" hidden></p>' +
+      '<form class="coach__form" id="coachForm" novalidate>' +
+        '<label class="label coach__lbl" for="coachInput">Skriv til coachen</label>' +
+        '<div class="composer coach__composer">' +
+          '<input id="coachInput" type="text" autocomplete="off" placeholder="fx: kan trinnet gøres hurtigere?">' +
+          '<button type="submit" aria-label="Send til coachen">' + icon('arrow') + '</button>' +
+        '</div>' +
+      '</form>' +
+      '<p class="sr" id="coachLive" role="status" aria-live="polite"></p>';
+    coachEl.addEventListener('click', function (e) {
+      if (e.target.closest('[data-coach="close"]')) { closeCoach(); return; }
+      var p = e.target.closest('[data-coach-prompt]');
+      if (p) { askCoach(coachPrompts[Number(p.dataset.coachPrompt)]); return; }
+      var a = e.target.closest('[data-coach-act]');
+      if (a) { applySpec(a.dataset.coachAct, a); return; }
+      var u = e.target.closest('[data-coach-undo]');
+      if (u) undoSpec(u.dataset.coachUndo, u);
+    });
+    coachEl.querySelector('#coachForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var inp = coachEl.querySelector('#coachInput');
+      var v = inp.value.trim();
+      if (!v) { inp.focus(); return; }
+      inp.value = '';
+      askCoach(v);
+      inp.focus();
+    });
+    document.body.appendChild(coachEl);
+  }
+
+  function coachCtxText() {
+    if (!rec) return '';
+    if (inCook() && draft) return 'Trin ' + (curStep + 1) + ' af ' + draft.steps.length + ' · ' + rec.name;
+    return rec.name;
+  }
+
+  function renderCoachCtx() {
+    if (!coachEl || !rec) return;
+    coachEl.querySelector('#coachCtx').textContent = coachCtxText();
+    var box = coachEl.querySelector('#coachPrompts'), note = coachEl.querySelector('#coachNote');
+    if (!box || !COACH) return;
+    var list = COACH.promptsFor({ rec: rec, dish: dish, isCook: inCook(), stepIndex: curStep, step: curStep }) || [];
+    var keep = [], dropped = [], droppedCount = 0;
+    list.forEach(function (p) {
+      var hit = allergenInText(p);
+      if (hit) { droppedCount++; if (dropped.indexOf(hit) === -1) dropped.push(hit); } else keep.push(p);
+    });
+    coachPrompts = keep.slice(0, 3);
+    box.innerHTML = coachPrompts.map(function (p, i) {
+      return '<button type="button" class="prompt" data-coach-prompt="' + i + '"><span>' + esc(p) + '</span>' + icon('arrow') + '</button>';
+    }).join('');
+    if (droppedCount) {
+      note.hidden = false;
+      note.textContent = 'Skjult: ' + droppedCount + (droppedCount === 1 ? ' forslag' : ' forslag') +
+        ' med ' + dropped.join(' og ').toLowerCase() + ' — husstanden tåler det ikke.';
+    } else {
+      note.hidden = true;
+      note.textContent = '';
+    }
+  }
+
+  /* the thread is the panel's only scroller, so new answers scroll it, not the whole sheet */
+  function scrollThread() {
+    var th = coachEl && coachEl.querySelector('#coachThread');
+    if (th) th.scrollTop = th.scrollHeight;
+  }
+
+  /* en ankomst markeres kun lige så længe den varer; ellers ville gamle svar genafspilles,
+     næste gang arket åbnes (tråden går fra display:none til grid) */
+  function markArrival(el) {
+    if (!el) return;
+    el.classList.add('is-new');
+    window.setTimeout(function () { el.classList.remove('is-new'); }, 700);
+  }
+
+  function appendCoachMsg(html, arrive) {
+    var el = document.createElement('div');
+    el.className = 'coach__msg' + (arrive ? ' coach__msg--ans' : '');
+    el.innerHTML = html;
+    coachEl.querySelector('#coachThread').appendChild(el);
+    if (arrive) markArrival(el);
+    scrollThread();
+    return el;
+  }
+
+  function askCoach(text) {
+    text = String(text || '').trim();
+    if (!text || !COACH || !rec) return;
+    appendCoachMsg('<p class="label coach__q">Du</p><p>' + esc(text) + '</p>');
+    var spec = COACH.buildSpec(text, { rec: rec, dish: dish, isCook: inCook(), stepIndex: curStep, step: curStep });
+    if (!spec) return;
+    /* the guard runs before the action exists: a suggestion that touches an allergen is reported, not offered */
+    var hit = spec.kind === 'swap-ing' ? allergenIn(spec.nextIng)
+      : (spec.kind === 'add-dairy-ing' ? allergenIn(spec.ing) : null);
+    var html = '<p class="label coach__q">Coachen</p>' +
+      '<p class="coach__ans">' + esc(scaledSpecText(spec, spec.text)) + '</p>' +
+      '<p class="coach__prov">' + esc(COACH.provenance(rec)) + '</p>';
+    if (spec.actionLabel && !hit) {
+      var id = 'c' + (++coachSeq);
+      coachActs[id] = spec;
+      html += '<div class="coach__actrow"><button type="button" class="btn btn--terra btn--small" data-coach-act="' + id + '">' +
+        esc(scaledSpecText(spec, spec.actionLabel)) + '</button></div>';
+    } else if (hit) {
+      html += '<p class="coach__receipt">Forslaget rører ved ' + esc(hit.toLowerCase()) +
+        ', som er husstandens allergen. Derfor er det ikke lagt ind.</p>';
+    }
+    /* arrives: answer lifts 8 px into place, the action row follows 80 ms later */
+    appendCoachMsg(html, true);
+    announceCoach(scaledSpecText(spec, spec.text));
+  }
+
+  /* every action returns the exact before/after value and the call that restores the single previous state */
+  function runSpec(spec) {
+    var week = G.state.week, rid = rec.id, prev = COACH.getEdit(week, rid);
+    if (!spec) return null;
+    if (spec.kind === 'add-list') {
+      var extra = { id: 'x' + Date.now(), name: spec.itemName, qty: spec.itemQty, dept: spec.dept, at: G.state.store === 'kombi' ? 'lidl' : G.state.store, use: [], tag: 'Coachen', custom: true };
+      return {
+        before: 'ikke på indkøbslisten',
+        after: spec.itemName + ' · ' + spec.itemQty,
+        apply: function () { G.state.extra.push(extra); G.commit(); return null; },
+        undo: function () {
+          G.state.extra = (G.state.extra || []).filter(function (it) { return it.id !== extra.id; });
+          G.commit();
+        },
+        refresh: function () { refreshRecipe(); }
+      };
+    }
+    if (spec.kind === 'move-day') {
+      var to = G.DISHES.filter(function (d) { return d.key === spec.targetKey; })[0];
+      if (!to) return null;
+      var toRec = G.dayRecipe(to), toId = toRec ? toRec.id : to.def;
+      var from = dish;
+      /* the answer says the coach lifts the lock when you apply, so the action does exactly that */
+      var lockTo = G.state.lock[to.id] || '', lockFrom = G.state.lock[from.id] || '';
+      return {
+        before: from.dayFull.toLowerCase() + ': ' + rec.name,
+        after: from.dayFull.toLowerCase() + ': ' + (toRec ? toRec.name : '') + (lockTo || lockFrom ? ' · låsen er fjernet' : ''),
+        apply: function () {
+          if (lockTo) G.state.lock[to.id] = '';
+          if (lockFrom) G.state.lock[from.id] = '';
+          var a = G.setDayRecipe(to, rid);
+          if (!a.ok) { G.state.lock[to.id] = lockTo; G.state.lock[from.id] = lockFrom; return 'Jeg kunne ikke flytte retten lige nu.'; }
+          var b = G.setDayRecipe(from, toId);
+          if (!b.ok) {
+            G.setDayRecipe(to, toId);
+            G.state.lock[to.id] = lockTo; G.state.lock[from.id] = lockFrom; G.commit();
+            return 'Jeg kunne ikke flytte retten lige nu.';
+          }
+          return null;
+        },
+        undo: function () {
+          if (G.setDayRecipe(to, toId).ok) G.setDayRecipe(from, rid);
+          if (lockTo) G.state.lock[to.id] = lockTo;
+          if (lockFrom) G.state.lock[from.id] = lockFrom;
+          G.commit();
+        },
+        refresh: function () { reload(); }
+      };
+    }
+    var raw = COACH.rawDraft(rid);
+    if (!raw) return null;
+    var before = '', after = '';
+    if (spec.kind === 'swap-ing') {
+      var ing = raw.ingredients[spec.ingIndex];
+      if (!ing) return null;
+      before = ing.n + ' ' + shownQty(ing.q, ing.u);
+      raw.ingredients[spec.ingIndex] = { n: spec.nextIng.n, q: spec.nextIng.q, u: spec.nextIng.u, key: spec.nextIng.key || null };
+      raw.swapDelta = G.round2((Number(raw.swapDelta) || 0) + (Number(spec.baseDelta) || 0));
+      after = spec.nextIng.n + ' ' + shownQty(spec.nextIng.q, spec.nextIng.u);
+    } else if (spec.kind === 'add-dairy-ing') {
+      before = 'ingen ' + spec.ing.n.toLowerCase() + ' i opskriften';
+      raw.ingredients.push({ n: spec.ing.n, q: spec.ing.q, u: spec.ing.u, key: spec.ing.key || null });
+      raw.swapDelta = G.round2((Number(raw.swapDelta) || 0) + (Number(spec.baseDelta) || 0));
+      after = spec.ing.n + ' ' + shownQty(spec.ing.q, spec.ing.u);
+    } else if (spec.kind === 'edit-step') {
+      var st = raw.steps[spec.stepIndex];
+      if (!st) return null;
+      before = 'trin ' + (spec.stepIndex + 1) + ': ' + Math.round((Number(st.timerSec) || 0) / 60) + ' min';
+      st.timerSec = Number(spec.nextTimerSec) || 0;
+      st.d = spec.nextDesc;
+      after = 'trin ' + (spec.stepIndex + 1) + ': ' + Math.round((Number(spec.nextTimerSec) || 0) / 60) + ' min';
+    } else {
+      return null;
+    }
+    return {
+      before: before,
+      after: after,
+      apply: function () { COACH.setEdit(week, rid, raw); return null; },
+      undo: function () { COACH.setEdit(week, rid, prev); },
+      refresh: function () { refreshRecipe({ timers: spec.kind === 'edit-step' }); }
+    };
+  }
+
+  function applySpec(id, btn) {
+    var spec = coachActs[id];
+    if (!spec) return;
+    var res = runSpec(spec);
+    if (!res) return;
+    var err = res.apply();
+    if (err) {
+      appendCoachMsg('<p class="label coach__q">Coachen</p><p class="coach__receipt">' + esc(err) + '</p>');
+      return;
+    }
+    delete coachActs[id];
+    res.refresh();
+    var row = document.createElement('div'), uid = 'u' + (++coachSeq);
+    row.className = 'coach__applied';
+    coachUndos[uid] = res;
+    row.innerHTML = '<span class="chip" data-tone="sage">Anvendt på opskriften</span>' +
+      '<button type="button" class="chip coach__undo" data-coach-undo="' + uid + '">Fortryd</button>';
+    var actrow = btn.closest('.coach__actrow');
+    if (actrow) actrow.replaceWith(row); else btn.remove();
+    var receipt = document.createElement('p');
+    receipt.className = 'coach__receipt';
+    receipt.textContent = res.before + ' → ' + res.after;
+    row.insertAdjacentElement('afterend', receipt);
+    markArrival(row);
+    markArrival(receipt);
+    announceCoach('Anvendt på opskriften. ' + res.after);
+    coachTimers.push(window.setTimeout(function () {
+      var u = row.querySelector('[data-coach-undo]');
+      if (u) u.remove();
+      delete coachUndos[uid];
+    }, 10000));
+    var inp = coachEl.querySelector('#coachInput');
+    if (inp) inp.focus({ preventScroll: true });
+    scrollThread();
+  }
+
+  function undoSpec(uid, btn) {
+    var res = coachUndos[uid];
+    if (!res) return;
+    delete coachUndos[uid];
+    res.undo();
+    res.refresh();
+    var row = btn.closest('.coach__applied');
+    var chip = document.createElement('span');
+    chip.className = 'chip coach__undone';
+    chip.textContent = 'Fortrudt';
+    btn.replaceWith(chip);
+    var note = document.createElement('p');
+    note.className = 'coach__receipt';
+    note.textContent = 'Tilbage til ' + res.before + '.';
+    chip.insertAdjacentElement('afterend', note);
+    /* fortryd er den modsatte koreografi, kortere: --dur-1 uden ventetid */
+    if (row) { row.classList.add('is-undo'); markArrival(row); }
+    markArrival(chip);
+    markArrival(note);
+    announceCoach('Fortrudt. Tilbage til ' + res.before + '.');
+    var inp = coachEl.querySelector('#coachInput');
+    if (inp) inp.focus({ preventScroll: true });
+  }
+
+  /* åbning og lukning er én koreografi. Lukningen skal løbe færdig, før arket skjules
+     og fokus vender tilbage til den knap, der åbnede det. */
+  function coachAnimations() {
+    var list = [];
+    if (coachEl && typeof coachEl.getAnimations === 'function') list = list.concat(coachEl.getAnimations({ subtree: true }));
+    if (coachScrim && typeof coachScrim.getAnimations === 'function') list = list.concat(coachScrim.getAnimations({ subtree: true }));
+    return list;
+  }
+
+  /* fokus må aldrig efterlades på BODY: åbneren, ellers den aktuelle kog-nav-gruppe,
+     ellers opskriftsvisningens "Spørg coachen". Kun synlige, aktive knapper tæller. */
+  function canTakeFocus(el) {
+    return !!el && el.nodeType === 1 && document.contains(el) && !el.disabled &&
+      typeof el.focus === 'function' && el.getClientRects().length > 0;
+  }
+  function coachReturnTarget() {
+    var back = coachOpener;
+    coachOpener = null;
+    if (canTakeFocus(back)) return back;
+    var cookBtn = cookEl ? cookEl.querySelector('[data-cook="coach"]') : null;
+    if (canTakeFocus(cookBtn)) return cookBtn;
+    var nav = inCook() && cookEl ? cookEl.querySelector('.cook__nav') : null;
+    if (nav) {
+      var inNav = nav.querySelector('button:not([disabled])');
+      if (canTakeFocus(inNav)) return inNav;
+    }
+    var pageBtn = page ? page.querySelector('[data-act="coach"]') : null;
+    if (canTakeFocus(pageBtn)) return pageBtn;
+    /* last resort in the recipe view: its primary action, so focus never stays on BODY */
+    var primary = page ? page.querySelector('[data-act="start"], [data-act="write"], [data-act="retry"], .rec__acts .btn') : null;
+    if (canTakeFocus(primary)) return primary;
+    var any = document.querySelector('[data-act="coach"], [data-cook="coach"]');
+    return canTakeFocus(any) ? any : null;
+  }
+
+  function openCoach(btn) {
+    if (!COACH || !rec || !draft) return;
+    if (!coachEl) buildCoach();
+    /* a reopen mid-exit takes over immediately */
+    if (coachClosing) {
+      coachCloseSeq += 1;
+      coachClosing = false;
+      coachAnimations().forEach(function (a) { a.cancel(); });
+      coachEl.classList.remove('is-closing');
+      if (coachScrim) coachScrim.classList.remove('is-closing');
+    }
+    coachOpener = btn || null;
+    coachOpen = true;
+    coachEl.hidden = false;
+    if (coachScrim) coachScrim.hidden = false;
+    document.body.classList.add('has-coach');
+    renderCoachCtx();
+    var c = coachEl.querySelector('[data-coach="close"]');
+    if (c) c.focus({ preventScroll: true });
+  }
+
+  function closeCoach() {
+    if (!coachOpen || !coachEl) return;
+    coachOpen = false;
+    coachClosing = true;
+    var seq = ++coachCloseSeq;
+    coachTimers.forEach(function (t) { window.clearTimeout(t); });
+    coachTimers = [];
+    coachEl.classList.add('is-closing');
+    if (coachScrim) coachScrim.classList.add('is-closing');
+    /* flush the class change so the exit runs are the ones we wait for */
+    void coachEl.offsetHeight;
+    var anims = coachAnimations();
+    function finish() {
+      if (seq !== coachCloseSeq || coachOpen) return;
+      coachClosing = false;
+      coachEl.classList.remove('is-closing');
+      if (coachScrim) coachScrim.classList.remove('is-closing');
+      coachEl.hidden = true;
+      if (coachScrim) coachScrim.hidden = true;
+      document.body.classList.remove('has-coach');
+      var back = coachReturnTarget();
+      if (back) back.focus({ preventScroll: true });
+    }
+    if (!anims.length) { finish(); return; }
+    /* the exit always finishes: in a throttled background tab the animations stall,
+       so the wait is capped at the longest run plus one frame */
+    var maxEnd = 0;
+    anims.forEach(function (a) {
+      /* a detached or cancelled effect must never block the close */
+      try {
+        var t = a.effect && a.effect.getTiming ? a.effect.getTiming() : null;
+        if (t) maxEnd = Math.max(maxEnd, (Number(t.delay) || 0) + (Number(t.duration) || 0));
+      } catch (err) { /* the cap timer below still finishes the close */ }
+    });
+    Promise.race([
+      Promise.all(anims.map(function (a) {
+        return a.finished && typeof a.finished.then === 'function' ? a.finished.catch(function () {}) : Promise.resolve();
+      })),
+      new Promise(function (resolve) { window.setTimeout(resolve, maxEnd + 100); })
+    ]).then(finish);
+  }
+
+  /* one write path: the draft is rebuilt from the coach store, so the allergen filter always runs again */
+  function refreshRecipe(opts) {
+    opts = opts || {};
+    if (!rec) return;
+    swaps = {};
+    draft = draftOf(rec);
+    if (!draft) return;
+    if (inCook()) {
+      if (opts.timers) cookTimers = {};
+      buildCook();
+      paintStep(Math.max(0, Math.min(curStep, draft.steps.length - 1)), false);
+    } else {
+      render();
+    }
+    if (coachOpen) renderCoachCtx();
+  }
+
+  /* Escape and Tab belong to the panel while it is open */
+  document.addEventListener('keydown', function (e) {
+    if (!coachOpen) return;
+    if (document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeCoach(); return; }
+    if (inCook() && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.stopImmediatePropagation(); return; }
+    if (e.key !== 'Tab' || !coachEl) return;
+    var nodes = coachEl.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
+    var vis = [];
+    for (var i = 0; i < nodes.length; i++) if (nodes[i].offsetParent !== null) vis.push(nodes[i]);
+    if (!vis.length) return;
+    var first = vis[0], last = vis[vis.length - 1], inside = coachEl.contains(document.activeElement);
+    if (e.shiftKey && (document.activeElement === first || !inside)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (document.activeElement === last || !inside)) { e.preventDefault(); first.focus(); }
+  });
+
+  /* ───────── page events ───────── */
+  page.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]'); if (!b) return;
+    var act = b.dataset.act;
+    if (act === 'less' || act === 'more') {
+      portions = Math.max(1, Math.min(8, portions + (act === 'more' ? 1 : -1)));
+      render(); G.paint();
+      var again = page.querySelector('[data-act="' + act + '"]'); if (again && !again.disabled) again.focus();
+      else { var other = page.querySelector('[data-act="' + (act === 'more' ? 'less' : 'more') + '"]'); if (other) other.focus(); }
+    } else if (act === 'swap') {
+      openSwap(Number(b.dataset.i));
+    } else if (act === 'start') {
+      goCook();
+    } else if (act === 'coach') {
+      openCoach(b);
+    } else if (act === 'write') {
+      writeRecipe();
+    } else if (act === 'regen') {
+      writeRecipe(true);
+    } else if (act === 'retry') {
+      listOnly = false;
+      writeRecipe();
+    } else if (act === 'list') {
+      listOnly = true; render();
+    }
+  });
+
+  /* writing the recipe: over 400 ms the loader says what is happening */
+  function writeRecipe(again) {
+    var L = G.loader({
+      label: dish.dayFull + ' · uge ' + G.state.week,
+      steps: ['Læser din kurv', 'Tjekker ugens tilbud', 'Skriver trinene'],
+      lines: ['Læser din kurv', 'Tjekker ugens tilbud', 'Skriver trinene'],
+      ms: 620
+    });
+    L.done(function () {
+      writtenAt = new Date();
+      draft = draftOf(rec);
+      swaps = {};
+      state = 'ready';
+      render();
+      if (again) G.toast('Ny version skrevet · ' + fmt(totalPrice()) + ' kr');
+    });
+  }
+
+  /* ───────── cooking mode ───────── */
+  var cookBuilt = false, curStep = 0, cookTimers = {}, cookTick = null, live = null;
+  var bandCtrl = null, bandScript = null, bandReq = 0;
+
+  function viewUrl() { return 'opskrift.html?dag=' + (dish ? dish.key : ''); }
+  function goCook() {
+    if (!draft || !dish) return;
+    window.location.href = 'opskrift.html?dag=' + dish.key + '&kok=1';
+  }
+
+  function buildCook() {
+    cookEl.innerHTML =
+      '<div class="cook__band" id="cookBand" aria-hidden="true"></div>' +
+      '<header class="cook__top">' +
+        '<button type="button" class="cook__rnd" data-cook="close" aria-label="Luk madlavning">' + icon('close') + '</button>' +
+        '<p class="cook__name">' + esc(rec.name) + '</p>' +
+        '<button type="button" class="cook__rnd" data-cook="info" aria-label="Opskriftsdetaljer" aria-haspopup="dialog">' + icon('info') + '</button>' +
+      '</header>' +
+      (draft.removed && draft.removed.length ? '<p class="cook__alert">' + esc(G.allergenNoticeText(draft.removed)) + '</p>' : '') +
+      '<nav class="cook__prog" id="cookProg" aria-label="Trin i opskriften"></nav>' +
+      '<div class="cook__stage" id="cookStage"></div>' +
+      '<footer class="cook__nav">' +
+        '<div class="cook__navgroup">' +
+          '<button type="button" class="cook__navbtn" data-cook="prev" aria-label="Forrige trin">' + icon('prev') + '</button>' +
+          '<button type="button" class="cook__navbtn" data-cook="next" aria-label="Næste trin">' + icon('next') + '</button>' +
+          '<button type="button" class="cook__navbtn" data-cook="coach" aria-label="Spørg coachen om trinnet" aria-haspopup="dialog">' + COACH_GLYPH + '</button>' +
+        '</div>' +
+        '<p class="cook__of" id="cookOf">1 af 1</p>' +
+      '</footer>' +
+      '<p class="cook__note">Tiderne er vejledende</p>' +
+      '<p class="sr" id="cookLive" role="status" aria-live="polite"></p>';
+    live = cookEl.querySelector('#cookLive');
+    cookBuilt = true;
+  }
+
+  /* the timeline band is decoration: it is only fetched when the surface needs
+     it, and never at all under reduced motion */
+  function loadBandScript() {
+    if (bandScript) return bandScript;
+    bandScript = new Promise(function (resolve, reject) {
+      var sc = document.createElement('script');
+      sc.src = 'assets/gaffel-timeline.js';
+      sc.async = true;
+      sc.onload = resolve;
+      sc.onerror = function () { bandScript = null; reject(new Error('assets/gaffel-timeline.js')); };
+      document.head.appendChild(sc);
+    });
+    return bandScript;
+  }
+
+  function mountBand() {
+    var el = cookEl.querySelector('#cookBand');
+    if (!el || !draft || !draft.steps || draft.steps.length < 2) return;
+    var req = ++bandReq;
+    loadBandScript().then(function () {
+      if (req !== bandReq || !el.isConnected || !window.GaffelTimeline) return;
+      bandCtrl = window.GaffelTimeline.mount(el, draft.steps.length, { threeSrc: 'assets/three.min.js' });
+      if (bandCtrl) bandCtrl.setStep(curStep, true);
+    }).catch(function () {});
+  }
+
+  function dropBand() {
+    bandReq += 1;
+    if (bandCtrl) { bandCtrl.destroy(); bandCtrl = null; }
+  }
+
+  function timerOf(i) {
+    if (!cookTimers[i]) cookTimers[i] = { left: Number(draft.steps[i].timerSec) || 0, running: false, endAt: 0 };
+    return cookTimers[i];
+  }
+  function timeText(t) {
+    if (t.left <= 0) return 'Tid!';
+    return pad(Math.floor(t.left / 60)) + ':' + pad(t.left % 60);
+  }
+  function paintCount() {
+    var el = cookEl.querySelector('#cookCount'); if (!el) return;
+    var t = timerOf(curStep);
+    el.textContent = timeText(t);
+  }
+  function paintPlay() {
+    var b = cookEl.querySelector('[data-cook="timer"]'); if (!b) return;
+    var t = timerOf(curStep);
+    b.setAttribute('aria-pressed', String(t.running));
+    b.setAttribute('aria-label', t.running ? 'Pause tid' : 'Start tid');
+    b.innerHTML = icon(t.running ? 'pause' : 'play');
+  }
+  function tick() {
+    var flipped = false;
+    Object.keys(cookTimers).forEach(function (k) {
+      var t = cookTimers[k];
+      if (!t.running) return;
+      t.left = Math.max(0, Math.ceil((t.endAt - Date.now()) / 1000));
+      if (t.left <= 0) {
+        t.running = false; flipped = true;
+        if (live) live.textContent = 'Tid! Trin ' + (Number(k) + 1) + ' er færdigt.';
+      }
+    });
+    paintCount();
+    if (flipped) paintPlay();
+  }
+  function toggleTimer() {
+    var st = draft.steps[curStep];
+    if (!st || !st.timerSec) return;
+    var t = timerOf(curStep);
+    if (t.running) {
+      t.left = Math.max(0, Math.ceil((t.endAt - Date.now()) / 1000));
+      t.running = false;
+    } else {
+      if (t.left <= 0) t.left = st.timerSec;
+      t.endAt = Date.now() + t.left * 1000;
+      t.running = true;
+    }
+    paintPlay(); paintCount();
+  }
+
+  function paintStep(i, focus) {
+    curStep = i;
+    var st = draft.steps[i];
+    var t = timerOf(i);
+    var stage = cookEl.querySelector('#cookStage');
+    stage.innerHTML =
+      '<p class="label cook__stepno">Trin ' + (i + 1) + ' af ' + draft.steps.length + '</p>' +
+      '<h2 class="cook__title serif" id="cookTitle" tabindex="-1">' + esc(st.t) + '</h2>' +
+      '<p class="cook__text" id="cookText">' + esc(st.d) + '</p>' +
+      '<button type="button" class="link cook__edit" data-cook="edit">⋯ Ret trinnet</button>' +
+      (st.timerSec > 0
+        ? '<div class="cook__timer">' +
+            '<span class="cook__count" id="cookCount">' + timeText(t) + '</span>' +
+            '<button type="button" class="cook__play" data-cook="timer" aria-pressed="' + t.running + '" aria-label="' + (t.running ? 'Pause tid' : 'Start tid') + '">' +
+              icon(t.running ? 'pause' : 'play') + '</button>' +
+            '<p class="cook__hint">vejledende tid</p>' +
+          '</div>'
+        : '');
+    var prog = cookEl.querySelector('#cookProg');
+    prog.innerHTML = draft.steps.map(function (s, k) {
+      return '<button type="button" class="cook__seg" data-cook="step" data-i="' + k + '" aria-label="Trin ' + (k + 1) + ' af ' + draft.steps.length + '"' +
+        (k === i ? ' aria-current="step"' : '') + '></button>';
+    }).join('');
+    var prev = cookEl.querySelector('[data-cook="prev"]');
+    var next = cookEl.querySelector('[data-cook="next"]');
+    prev.disabled = i === 0;
+    next.disabled = i === draft.steps.length - 1;
+    cookEl.querySelector('#cookOf').textContent = (i + 1) + ' af ' + draft.steps.length;
+    /* the text swapped instantly above; only the band animates */
+    if (bandCtrl) bandCtrl.setStep(i);
+
+    if (focus) { var h = cookEl.querySelector('#cookTitle'); if (h) h.focus({ preventScroll: true }); }
+    if (live) live.textContent = 'Trin ' + (i + 1) + ' af ' + draft.steps.length;
+    /* the panel follows the step the cook is standing on */
+    if (coachOpen) renderCoachCtx();
+  }
+
+  function goStep(i) {
+    if (i < 0 || i >= draft.steps.length) return;
+    paintStep(i, true);
+  }
+
+  function openCook() {
+    if (!draft || !dish) return;
+    if (!cookBuilt) buildCook();
+    document.body.classList.add('is-cook');
+    cookEl.hidden = false;
+    page.hidden = true;
+    paintStep(0, false);
+    mountBand();
+    if (cookTick == null) cookTick = window.setInterval(tick, 250);
+    var c = cookEl.querySelector('[data-cook="close"]'); if (c) c.focus({ preventScroll: true });
+  }
+
+  function closeCook() {
+    stopTimers();
+    dropBand();
+    window.location.href = viewUrl();
+  }
+  function stopTimers() {
+    if (cookTick != null) { window.clearInterval(cookTick); cookTick = null; }
+  }
+
+  function factsHtml() {
+    var rows = [];
+    rows.push('Til ' + esc(kidName()) + ': ' + esc(rec.kid || 'Ingen særlige hensyn.'));
+    rows.push('I alt ' + minutesNow() + ' min' + (draft && draft.steps ? ' · ' + draft.steps.length + ' trin' : ''));
+    if (draft && draft.removed && draft.removed.length) rows.push(esc(G.allergenNoticeText(draft.removed)));
+    rows.push(esc(provText()));
+    return rows.map(function (r) { return '<p>' + r + '</p>'; }).join('');
+  }
+
+  function openInfo() {
+    var dlg = ensureDialog('cookInfo', 'dlg--sheet');
+    dlg.innerHTML = '<div class="dlg__inner">' +
+      '<header class="dlg__head"><p class="label">Opskriftsdetaljer</p>' +
+        '<button type="button" class="dlg__x" data-close aria-label="Luk">×</button></header>' +
+      '<p class="dlg__name">' + esc(rec.name) + '</p>' +
+      '<div class="dlg__list">' + ingListHtml(draft.ingredients, false, true) + '</div>' +
+      '<div class="dlg__facts">' + factsHtml() + '</div>' +
+    '</div>';
+    var backToInfo = function () {
+      var b = cookEl.querySelector('[data-cook="info"]');
+      if (b && document.body.classList.contains('is-cook')) b.focus({ preventScroll: true });
+    };
+    dlg.onclick = function (e) {
+      if (e.target.closest('[data-close]') || e.target === dlg) { dlg.close(); window.setTimeout(backToInfo, 0); }
+    };
+    dlg.oncancel = function () { window.setTimeout(backToInfo, 0); };
+    dlg.onclose = backToInfo;
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    var x = dlg.querySelector('[data-close]'); if (x) x.focus();
+  }
+
+  function openEdit() {
+    var i = curStep, st = draft.steps[i];
+    var opener = document.activeElement;
+    var dlg = ensureDialog('cookEdit', 'dlg--edit');
+    dlg.innerHTML = '<form method="dialog" class="dlg__inner">' +
+      '<header class="dlg__head"><p class="label">Ret trinnet</p>' +
+        '<button type="button" class="dlg__x" data-close aria-label="Luk">×</button></header>' +
+      '<p class="mononote">Trin ' + (i + 1) + ' af ' + draft.steps.length + ' · ' + esc(st.t) + '</p>' +
+      '<div class="tfield"><label class="label" for="stepText">Tekst i trinnet</label>' +
+        '<textarea id="stepText" rows="5">' + esc(st.d) + '</textarea></div>' +
+      '<div class="dlg__nav"><button type="button" class="btn btn--line btn--small" data-close>Annuller</button>' +
+        '<button type="button" class="btn btn--ink btn--small" data-save>Gem</button></div>' +
+    '</form>';
+    var backToEdit = function () {
+      var again = cookEl.querySelector('[data-cook="edit"]');
+      if (again) { again.focus({ preventScroll: true }); return; }
+      if (opener && opener !== document.body && document.contains(opener) && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
+    };
+    dlg.onclick = function (e) {
+      if (e.target.closest('[data-close]')) { dlg.close(); window.setTimeout(backToEdit, 0); return; }
+      if (!e.target.closest('[data-save]')) return;
+      var text = dlg.querySelector('#stepText').value.trim();
+      if (!text) { dlg.querySelector('#stepText').focus(); return; }
+      st.d = text;
+      dlg.close();
+      var body = cookEl.querySelector('#cookText'); if (body) body.textContent = text;
+      window.setTimeout(backToEdit, 0);
+    };
+    dlg.oncancel = function () { window.setTimeout(backToEdit, 0); };
+    dlg.onclose = backToEdit;
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    var ta = dlg.querySelector('#stepText'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  }
+
+  cookEl.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-cook]'); if (!b) return;
+    var act = b.dataset.cook;
+    if (act === 'close') closeCook();
+    else if (act === 'prev') goStep(curStep - 1);
+    else if (act === 'next') goStep(curStep + 1);
+    else if (act === 'step') goStep(Number(b.dataset.i));
+    else if (act === 'timer') toggleTimer();
+    else if (act === 'info') openInfo();
+    else if (act === 'edit') openEdit();
+    else if (act === 'coach') openCoach(b);
+  });
+
+  /* swipe: one step per clearly horizontal gesture */
+  var tX = null, tY = null;
+  cookEl.addEventListener('touchstart', function (e) {
+    var t = e.changedTouches[0]; tX = t.clientX; tY = t.clientY;
+  }, { passive: true });
+  cookEl.addEventListener('touchend', function (e) {
+    if (tX == null) return;
+    var t = e.changedTouches[0], dx = t.clientX - tX, dy = t.clientY - tY;
+    tX = null; tY = null;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 2) return;
+    goStep(curStep + (dx < 0 ? 1 : -1));
+  }, { passive: true });
+
+  document.addEventListener('keydown', function (e) {
+    if (!document.body.classList.contains('is-cook')) return;
+    if (document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeCook(); return; }
+    if (e.key === 'ArrowRight') { e.preventDefault(); goStep(curStep + 1); return; }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); goStep(curStep - 1); return; }
+    if (e.key === ' ' || e.key === 'Spacebar') {
+      var tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'button' || tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      e.preventDefault(); toggleTimer();
+    }
+  });
+
+  /* ───────── boot ───────── */
+  reload();
+  if (wantsCook && state === 'ready' && draft) openCook();
+  else if (state === 'generating') {
+    var L = G.loader({
+      label: 'Opskriften skrives',
+      steps: ['Læser din kurv', 'Tjekker ugens tilbud', 'Skriver trinene'],
+      lines: ['Læser din kurv', 'Tjekker ugens tilbud', 'Skriver trinene'],
+      ms: 700
+    });
+    L.done(function () { writtenAt = new Date(); state = 'ready'; render(); });
+  }
+
+  var curStore = G.state.store;
+  G.on(function () {
+    if (G.state.week !== curWeek) { curWeek = G.state.week; reload(); }
+    else {
+      if (G.state.store !== curStore) { curStore = G.state.store; swaps = {}; }
+      if (state === 'ready' || state === 'idle' || state === 'noai') render();
+    }
+  });
+});
+</script>
+</body>
+</html>

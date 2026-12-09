@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Indkøb &amp; kvittering</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="shopping" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main">
+  <section class="phead intro" aria-labelledby="pTitle">
+    <p class="label fade" style="--i:0"><span data-bind="week">Uge 45</span> · indkøb &amp; kvittering</p>
+    <h1 class="phead__title" id="pTitle">
+      <span class="mask" style="--i:1"><span>Kurven, hylde</span></span>
+      <span class="mask" style="--i:2"><span>for hylde.</span></span>
+    </h1>
+    <p class="phead__lead fade" style="--i:4">Kryds af, mens du går gennem butikken. Når bonen er scannet, deler gaffel den i madplan og alt det andet.</p>
+  </section>
+
+  <section class="emptyweek" data-when="new" aria-labelledby="emptyTitle">
+    <h2 class="h2" id="emptyTitle">Ingen indkøbsliste endnu.</h2>
+    <p><span data-bind="week">Uge 46</span> er ikke startet. Vælg butikker og hent ugens tilbud ind — så bliver listen lavet af de retter, du låser.</p>
+    <a class="btn btn--ink" href="ugestart.html">Start ugen</a>
+  </section>
+
+  <div class="split" data-when="started">
+    <!-- Shopping list -->
+    <section aria-labelledby="listTitle">
+      <div class="basket reveal">
+        <div class="basket__line">
+          <h2 class="label" id="listTitle">Indkøbsliste · <span data-bind="store-full">Lidl Silkeborg</span></h2>
+          <p class="label"><span id="bCount">9</span> af <span id="bAll">14</span> varer i kurven</p>
+        </div>
+        <p class="basket__sum"><span id="bSum">176,45</span> <small>KR</small></p>
+        <div class="bar" id="bBar" role="presentation"><i></i></div>
+      </div>
+      <div id="groups" class="groups"></div>
+    </section>
+
+    <!-- Receipt -->
+    <section class="receipt reveal" aria-labelledby="bonTitle">
+      <div class="od-stack">
+        <div class="receipt__meta">
+          <p class="label muted">Kvitteringsafstemning</p>
+          <a class="link receipt__back" href="index.html">Se ugens retter <svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></a>
+        </div>
+        <h2 class="receipt__title" id="bonTitle">Seneste bon</h2>
+      </div>
+
+      <div id="bonIdle" class="od-stack" style="--od-gap:12px">
+        <button type="button" class="drop" id="drop">
+          <span class="od-field">
+            <span style="font-weight:500">Slip din bon her, eller vælg en fil</span>
+            <span class="label muted">JPG, PNG eller PDF</span>
+          </span>
+        </button>
+        <input class="sr" type="file" id="file" accept="image/*,application/pdf" tabindex="-1" aria-hidden="true">
+        <button type="button" class="link" id="demoBon">Brug eksempel-bon fra Lidl <svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+        <p class="muted" style="font-size:var(--fs-small)">Ingen bon scannet endnu. Upload ugens kvittering for at se, hvor meget der gik til madplanen.</p>
+      </div>
+
+      <div id="bonWork" class="od-stack" style="--od-gap:24px" hidden>
+        <div class="scan" id="scan"><div id="preview"></div><span class="scan__line" aria-hidden="true"></span></div>
+        <div class="receipt__status" aria-live="polite">
+          <p class="label muted od-truncate" id="bonFile"></p>
+          <span id="bonChip"></span>
+        </div>
+
+        <div id="bonResult" class="od-stack" style="--od-gap:24px" hidden>
+          <div class="od-stack" style="--od-gap:12px">
+            <div class="splitbar" role="img" id="splitBar" aria-label="Fordeling af bonen"><i class="plan"></i><i class="misc"></i></div>
+            <div class="splitlegend">
+              <div class="od-stat"><p class="label">Madplan · <span id="planPct">71</span> %</p><p class="num"><span id="planSum">176,45</span> kr</p></div>
+              <div class="od-stat"><p class="label">Diverse · <span id="miscPct">29</span> %</p><p class="num"><span id="miscSum">70,55</span> kr</p></div>
+            </div>
+          </div>
+
+          <div>
+            <p class="label muted" style="padding-bottom:8px">Allokering · 14 varelinjer</p>
+            <p class="line__sub line__sub--sum" id="discSummary"></p>
+            <ul class="lines" id="lines"></ul>
+          </div>
+
+          <div class="totalfield">
+            <label for="bonTotal" style="font-weight:500">Total på bon (kr)</label>
+            <input id="bonTotal" type="text" inputmode="decimal" value="247,00" autocomplete="off" aria-describedby="bonTotalErr">
+            <p class="err" id="bonTotalErr" hidden>Skriv et beløb med tal, fx 247,00.</p>
+          </div>
+          <p class="muted" style="font-size:var(--fs-small)">Prototype: linjerne er eksempel-data for Lidl Silkeborg — en uploadet fil bliver vist, men ikke aflæst.</p>
+          <button type="button" class="btn btn--line" id="bonReset" style="justify-self:start;align-self:flex-start">Scan en ny bon</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, $$ = G.$$, esc = G.esc, fmt = G.fmt;
+  var CHECK = '<span class="check"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
+
+  /* ───────── Shopping list ───────── */
+  var groupsEl = $('#groups'), closed = { pantry: true };
+  function all() { return G.ITEMS.concat(G.state.extra); }
+  function storeOf(it) { return it.custom ? (it.at || 'lidl') : (G.itemPrice(it, 'rema') < G.itemPrice(it, 'lidl') ? 'rema' : 'lidl'); }
+  function groups() {
+    if (G.state.store === 'kombi') {
+      return ['lidl', 'rema'].map(function (k) { return { key: k, title: G.STORES[k].full, items: all().filter(function (it) { return storeOf(it) === k; }) }; });
+    }
+    return Object.keys(G.DEPTS).map(function (k) { return { key: k, title: G.DEPTS[k], items: all().filter(function (it) { return it.dept === k; }) }; });
+  }
+  function isChecked(id) { return G.state.checked.indexOf(id) !== -1; }
+
+  function itemRow(it) {
+    var uses = it.use && it.use.length ? '<span class="label muted">Bruges til ret ' + it.use.map(function (n) { return '0' + n; }).join(' + ') + '</span>' : '';
+    var tag = it.tag ? '<span class="chip" data-tone="' + (it.tag === 'AVISTILBUD' ? 'ochre' : 'blue') + '">' + (it.tag === 'AVISTILBUD' ? 'Avistilbud' : 'Prisbog') + '</span>' : '';
+    var price;
+    if (it.custom) {
+      price = '<button type="button" class="label" data-remove="' + esc(it.id) + '" style="min-height:44px;text-decoration:underline" aria-label="Fjern ' + esc(it.name) + '">Fjern</button>';
+      uses = '<span class="label muted">Tilføjet af dig · ingen pris i prisbogen</span>';
+    } else {
+      var v = G.shown('i-' + it.id);
+      price = '<span data-key="i-' + it.id + '" data-price-lidl="' + G.itemPrice(it, 'lidl') + '" data-price-rema="' + G.itemPrice(it, 'rema') + '" data-price-kombi="' + G.itemPrice(it, 'kombi') + '">' + fmt(v != null ? v : G.itemPrice(it, G.state.store)) + '</span> kr';
+    }
+    return '<label class="item" style="position:relative"><input class="sr" type="checkbox" data-item="' + esc(it.id) + '"' + (isChecked(it.id) ? ' checked' : '') + '>' + CHECK +
+      '<span class="item__main"><span class="item__name">' + esc(it.name) + '</span>' +
+      '<span class="item__meta">' + (it.qty ? '<span class="label muted">' + esc(it.qty) + '</span>' : '') + uses + tag + '</span></span>' +
+      '<span class="item__price">' + price + '</span></label>';
+  }
+  function groupBlock(g) {
+    var open = !closed[g.key];
+    return '<section class="dept"><h3 style="margin:0"><button type="button" class="dept__head" data-toggle="' + g.key + '" aria-expanded="' + open + '" aria-controls="g-' + g.key + '">' +
+      '<span class="od-field"><span class="dept__name">' + esc(g.title) + '</span><span class="label muted" id="cnt-' + g.key + '"></span></span>' + G.icon('chevron') + '</button></h3>' +
+      '<div id="g-' + g.key + '"' + (open ? '' : ' hidden') + '>' + g.items.map(itemRow).join('') +
+        '<div class="add"><label class="label muted" for="add-' + g.key + '" style="grid-column:1/-1">Tilføj vare til ' + esc(g.title) + '</label>' +
+        '<input id="add-' + g.key + '" data-add="' + g.key + '" type="text" placeholder="fx citroner" autocomplete="off" aria-describedby="adderr-' + g.key + '">' +
+        '<button type="button" data-addbtn="' + g.key + '" aria-label="Tilføj vare til ' + esc(g.title) + '">' + G.icon('arrow') + '</button>' +
+        '<p class="err" id="adderr-' + g.key + '" style="grid-column:1/-1" hidden>Skriv et varenavn, før du tilføjer.</p></div>' +
+      '</div></section>';
+  }
+  function render() {
+    var kombi = G.state.store === 'kombi';
+    groupsEl.className = 'groups';
+    var open = !closed.pantry;
+    var html = groups().map(groupBlock).join('');
+    if (kombi) html = '<div class="groups groups--split">' + html + '</div>';
+    html += '<section class="dept dept--pantry"><h3 style="margin:0"><button type="button" class="dept__head" data-toggle="pantry" aria-expanded="' + open + '" aria-controls="g-pantry">' +
+      '<span class="od-field"><span class="dept__name">Har hjemme</span><span class="label muted">' + G.PANTRY.length + ' varer · tælles ikke med</span></span>' + G.icon('chevron') + '</button></h3>' +
+      '<ul id="g-pantry"' + (open ? '' : ' hidden') + '>' + G.PANTRY.map(function (n) { return '<li class="item" style="cursor:default;grid-template-columns:minmax(0,1fr) auto"><span class="item__name">' + esc(n) + '</span><span class="label muted">På lager</span></li>'; }).join('') + '</ul></section>';
+    groupsEl.innerHTML = html;
+    basket();
+  }
+  function basket() {
+    var items = all(), s = G.state.store;
+    var inBasket = items.filter(function (it) { return isChecked(it.id); });
+    var sum = G.round2(inBasket.reduce(function (a, it) { return a + G.itemPrice(it, s); }, 0));
+    $('#bCount').textContent = inBasket.length;
+    $('#bAll').textContent = items.length;
+    G.setNum($('#bSum'), sum);
+    $('#bBar').style.setProperty('--p', items.length ? inBasket.length / items.length : 0);
+    groups().forEach(function (g) {
+      var el = $('#cnt-' + g.key); if (!el) return;
+      var n = g.items.filter(function (it) { return isChecked(it.id); }).length;
+      el.textContent = g.items.length ? n + ' af ' + g.items.length + ' i kurven' : 'Ingen varer endnu';
+    });
+  }
+  function addItem(key) {
+    var input = $('#add-' + key), err = $('#adderr-' + key), name = input.value.trim();
+    if (!name) { err.hidden = false; input.setAttribute('aria-invalid', 'true'); input.focus(); return; }
+    var kombi = G.state.store === 'kombi';
+    G.state.extra.push({ id: 'x' + Date.now(), name: name, qty: '', dept: kombi ? 'groent' : key, at: kombi ? key : 'lidl', use: [], tag: '', custom: true });
+    G.save(); render(); G.paint();
+    var again = $('#add-' + key); if (again) again.focus();
+    G.toast(name + ' er tilføjet til listen');
+  }
+  groupsEl.addEventListener('change', function (e) {
+    var id = e.target.dataset && e.target.dataset.item; if (!id) return;
+    var i = G.state.checked.indexOf(id);
+    if (e.target.checked && i === -1) G.state.checked.push(id);
+    if (!e.target.checked && i !== -1) G.state.checked.splice(i, 1);
+    G.save(); basket();
+  });
+  groupsEl.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-toggle]');
+    if (t) {
+      var k = t.dataset.toggle; closed[k] = !closed[k];
+      t.setAttribute('aria-expanded', String(!closed[k]));
+      $('#g-' + k).hidden = !!closed[k];
+      return;
+    }
+    var a = e.target.closest('[data-addbtn]');
+    if (a) { addItem(a.dataset.addbtn); return; }
+    var r = e.target.closest('[data-remove]');
+    if (r) {
+      e.preventDefault();
+      var id = r.dataset.remove;
+      G.state.extra = G.state.extra.filter(function (it) { return it.id !== id; });
+      G.state.checked = G.state.checked.filter(function (c) { return c !== id; });
+      G.save(); render(); G.paint();
+      var f = $('[data-add]', groupsEl); if (f) f.focus();
+    }
+  });
+  groupsEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.dataset && e.target.dataset.add) { e.preventDefault(); addItem(e.target.dataset.add); }
+  });
+  groupsEl.addEventListener('input', function (e) {
+    var k = e.target.dataset && e.target.dataset.add; if (!k) return;
+    $('#adderr-' + k).hidden = true; e.target.removeAttribute('aria-invalid');
+  });
+  G.on(render);
+  render();
+
+  /* ───────── Receipt ───────── */
+  // Receipt discounts: list price, label and amount; the price on the line stays the net price.
+  var DISCOUNTS = {
+    bryst: { list: 34.95, label: 'Lidl Plus', amount: 5.00 },
+    bacon: { list: 13.95, label: 'Avisrabat', amount: 2.00 }
+  };
+  var planIds = ['kartofler', 'porrer', 'mango', 'kylling', 'bryst', 'salsiccia', 'bacon', 'floede', 'grana'];
+  var LINES = planIds.map(function (id) {
+    var it = G.ITEMS.filter(function (x) { return x.id === id; })[0];
+    return { name: it.name, price: it.lidl, to: 'plan', disc: DISCOUNTS[id] || null };
+  }).concat([
+    { name: 'Kaffe, formalet', price: 34.95, to: 'misc' },
+    { name: 'Opvasketabs', price: 19.95, to: 'misc', disc: { list: 24.95, label: 'Lidl Plus', amount: 5.00 } },
+    { name: 'Havregryn', price: 7.95, to: 'misc' },
+    { name: 'Bananer', price: 4.75, to: 'misc' },
+    { name: 'Bærepose', price: 2.95, to: 'misc' }
+  ]);
+  var lines = [], bonTotal = 247.00, timer = null, objUrl = null;
+  var idle = $('#bonIdle'), work = $('#bonWork'), result = $('#bonResult'), scan = $('#scan'), fileInput = $('#file'), drop = $('#drop');
+
+  function chip(tone, text) { $('#bonChip').innerHTML = '<span class="chip" data-tone="' + tone + '">' + esc(text) + '</span>'; }
+  function paintBon() {
+    var plan = 0, misc = 0;
+    lines.forEach(function (l) { if (l.to === 'plan') plan += l.price; else misc += l.price; });
+    plan = G.round2(plan); misc = G.round2(misc);
+    var sum = G.round2(plan + misc), pct = sum ? Math.round(plan / sum * 100) : 0;
+    G.setNum($('#planSum'), plan); G.setNum($('#miscSum'), misc);
+    $('#planPct').textContent = pct; $('#miscPct').textContent = sum ? 100 - pct : 0;
+    $('.plan', $('#splitBar')).style.flex = plan + ' 1 0';
+    $('.misc', $('#splitBar')).style.flex = misc + ' 1 0';
+    $('#splitBar').setAttribute('aria-label', 'Madplan ' + fmt(plan) + ' kr, diverse ' + fmt(misc) + ' kr');
+    var gross = 0, disc = 0, discN = 0;
+    lines.forEach(function (l) { gross += l.disc ? l.disc.list : l.price; if (l.disc) { disc += l.disc.amount; discN++; } });
+    gross = G.round2(gross); disc = G.round2(disc);
+    $('#discSummary').textContent = 'Varer ' + fmt(gross) + ' kr \u2212 rabatter ' + fmt(disc) + ' kr (' + discN + ' linjer) = ' + fmt(sum) + ' kr';
+    var off = G.round2(bonTotal - sum);
+    if (Math.abs(off) < 0.005) chip('sage', 'Sum valideret · ' + fmt(sum) + ' kr');
+    else chip('clay', 'Afvigelse ' + fmt(Math.abs(off)) + ' kr');
+  }
+  function start(file) {
+    lines = LINES.map(function (l) { return { name: l.name, price: l.price, to: l.to, disc: l.disc }; });
+    bonTotal = 247.00; $('#bonTotal').value = '247,00'; $('#bonTotalErr').hidden = true; $('#bonTotal').removeAttribute('aria-invalid');
+    idle.hidden = true; work.hidden = false; result.hidden = true;
+    var prev = $('#preview');
+    if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch (e) {} objUrl = null; }
+    if (file && /^image\//.test(file.type)) {
+      try { objUrl = URL.createObjectURL(file); } catch (e) { objUrl = null; }
+    }
+    if (objUrl) {
+      prev.innerHTML = ''; var img = document.createElement('img'); img.src = objUrl; img.alt = 'Forhåndsvisning af ' + file.name; prev.appendChild(img);
+    } else {
+      prev.innerHTML = '<div class="scan__paper" role="img" aria-label="Forhåndsvisning af bon"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>';
+    }
+    $('#bonFile').textContent = file ? file.name : 'Eksempel-bon · Lidl Silkeborg';
+    chip('', 'Scanner…');
+    scan.classList.remove('is-scanning'); void scan.offsetWidth; scan.classList.add('is-scanning');
+    window.clearTimeout(timer);
+    timer = window.setTimeout(function () {
+      scan.classList.remove('is-scanning');
+      $('#lines').innerHTML = lines.map(function (l, i) {
+        return '<li class="line" style="--i:' + i + '"><div class="line__name"><span class="od-truncate">' + esc(l.name) + '</span>' +
+          (l.disc ? '<span class="line__sub">Liste ' + fmt(l.disc.list) + ' \u00b7 ' + esc(l.disc.label) + ' \u2212' + fmt(l.disc.amount) + '</span>' : '') + '</div>' +
+          '<div class="seg" role="group" aria-label="Fordel ' + esc(l.name) + '">' +
+          '<button type="button" data-line="' + i + '" data-to="plan" aria-pressed="' + (l.to === 'plan') + '">Madplan</button>' +
+          '<button type="button" data-line="' + i + '" data-to="misc" aria-pressed="' + (l.to === 'misc') + '">Diverse</button></div>' +
+          '<span class="num" style="text-align:right">' + fmt(l.price) + '</span></li>';
+      }).join('');
+      result.hidden = false;
+      paintBon();
+    }, G.RM ? 0 : 600);
+  }
+  drop.addEventListener('click', function () { fileInput.click(); });
+  fileInput.addEventListener('change', function () { if (fileInput.files && fileInput.files[0]) start(fileInput.files[0]); fileInput.value = ''; });
+  ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('is-over'); }); });
+  ['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('is-over'); }); });
+  drop.addEventListener('drop', function (e) { var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) start(f); });
+  $('#demoBon').addEventListener('click', function () { start(null); });
+  $('#lines').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-line]'); if (!b) return;
+    var l = lines[Number(b.dataset.line)]; if (!l) return;
+    l.to = b.dataset.to;
+    $$('button', b.parentNode).forEach(function (x) { x.setAttribute('aria-pressed', String(x.dataset.to === l.to)); });
+    paintBon();
+  });
+  function readTotal() {
+    var input = $('#bonTotal'), err = $('#bonTotalErr');
+    var v = parseFloat(input.value.replace(/\./g, '').replace(',', '.'));
+    if (!isFinite(v) || v <= 0) { err.hidden = false; input.setAttribute('aria-invalid', 'true'); return; }
+    err.hidden = true; input.removeAttribute('aria-invalid');
+    bonTotal = G.round2(v); input.value = fmt(bonTotal); paintBon();
+  }
+  $('#bonTotal').addEventListener('blur', readTotal);
+  $('#bonTotal').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); readTotal(); } });
+  $('#bonReset').addEventListener('click', function () {
+    window.clearTimeout(timer); work.hidden = true; idle.hidden = false; drop.focus();
+  });
+});
+</script>
+</body>
+</html>

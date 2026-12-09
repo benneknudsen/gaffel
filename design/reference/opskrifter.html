@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Find en ret</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="opskrifter" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main">
+  <section class="phead intro" aria-labelledby="pTitle">
+    <p class="label fade" style="--i:0">Opslag · <span id="findCount">48</span> retter</p>
+    <h1 class="phead__title" id="pTitle">
+      <span class="mask" style="--i:1"><span>Find</span></span>
+      <span class="mask" style="--i:2"><span>en ret.</span></span>
+    </h1>
+    <p class="phead__lead fade" style="--i:4">Skriv hvad du er i humør til, eller filtrér. Retterne er fundamenter — opskriften skrives først, når du åbner den.</p>
+  </section>
+
+  <div class="wrap find">
+    <div class="find__bar fade" style="--i:5">
+      <div class="search">
+        <label class="label" for="q">Søg</label>
+        <input id="q" type="search" placeholder="Prøv 'burg', 'fisk' eller 'suppe' …" autocomplete="off" aria-describedby="qStatus">
+        <p class="mononote" id="qStatus" role="status" aria-live="polite">søger i 48 retter …</p>
+      </div>
+      <button type="button" class="btn btn--ink" id="addOwn">Tilføj egen ret</button>
+    </div>
+
+    <div class="chips" id="chips" role="group" aria-label="Filtrér på kategori"></div>
+    <p class="mononote">Prisen er et grundbeløb pr. ret ud fra de tilbud, du har hentet ind — ikke en færdig opskrift.</p>
+
+    <ul id="rows" class="find__list" aria-live="polite"></ul>
+    <div class="bank__foot">
+      <p class="mononote" id="shown"></p>
+      <a class="link" href="ugestart.html">Tilbage til ugestart</a>
+    </div>
+  </div>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, $$ = G.$$, esc = G.esc, fmt = G.fmt;
+  var rows = $('#rows'), chips = $('#chips'), q = $('#q'), status = $('#qStatus'), shown = $('#shown');
+  var chip = 'alle', timer = null;
+  /* ?protein=ingen still works if a link points here, but no screen links to a catalogue any more */
+  var protein = new URLSearchParams(window.location.search).get('protein') || 'alle';
+  if (protein !== 'ingen') protein = 'alle';
+  var PROT_CHIPS = [['alle', 'Alle proteiner'], ['ingen', 'Uden kød']];
+  var DAY_LABEL = { man: 'mandag', tir: 'tirsdag', tor: 'torsdag', fre: 'fredag' };
+
+  var CHIPS = [['alle', 'Alle']].concat(G.CAT_ORDER.map(function (k) { return [k, G.CATS[k]]; }))
+    .concat([['under30', 'Under 30 min'], ['boernevenlig', 'Børnevenlig']]);
+
+  /* a pick lands on the first evening that has no choice of its own and is not locked */
+  function firstOpenDay() {
+    var s = G.state;
+    var free = G.DISHES.filter(function (d) { return !s.recipe[d.key] && !s.lock[d.id]; })[0];
+    return (free || G.DISHES[0]).key;
+  }
+  var defaultDay = firstOpenDay();
+
+  function renderChips() {
+    chips.innerHTML = '<div class="chips__row">' + CHIPS.map(function (c) {
+      return '<button type="button" class="chipbtn" data-chip="' + c[0] + '" aria-pressed="' + (chip === c[0]) + '">' + esc(c[1]) + '</button>';
+    }).join('') + '</div>' +
+      '<div class="chips__row chips__row--protein" role="group" aria-labelledby="protLabel"><span class="chips__label" id="protLabel">Protein</span>' + PROT_CHIPS.map(function (c) {
+        return '<button type="button" class="chipbtn chipbtn--sub" data-prot="' + c[0] + '" aria-pressed="' + (protein === c[0]) + '">' + esc(c[1]) + '</button>';
+      }).join('') + '</div>';
+  }
+  $('#findCount').textContent = G.allRecipes().length;
+
+  function pickRow(r) {
+    var save = G.saveOf(r), price = r.base[G.state.store];
+    var id = 'day-' + r.id;
+    return '<li class="pick" data-id="' + esc(r.id) + '">' +
+      '<div class="pick__main">' +
+        '<h2 class="pick__name">' + esc(r.name) + '</h2>' +
+        '<p class="pick__meta"><span class="label">' + esc(G.CATS[r.cat]) + ' · ' + r.minutes + ' min · ' + esc(G.PROTEINS[r.protein]) + '</span>' +
+          (save ? '<span class="chip" data-tone="ochre">Avistilbud</span>' : '') +
+          (r.custom ? '<span class="chip" data-tone="blue">Egen</span>' : '') + '</p>' +
+      '</div>' +
+      '<p class="pick__price"><span class="num">' + fmt(price) + '</span> <small>kr</small></p>' +
+      '<div class="pick__act">' +
+        '<label class="sr" for="' + esc(id) + '">Dag for ' + esc(r.name) + '</label>' +
+        '<select class="pick__day" id="' + esc(id) + '" data-day-select>' + G.DISHES.map(function (d) {
+          return '<option value="' + d.key + '"' + (d.key === defaultDay ? ' selected' : '') + '>' + d.day + '</option>';
+        }).join('') + '</select>' +
+        '<button type="button" class="btn btn--ink btn--small" data-act="choose">Vælg til ' + DAY_LABEL[defaultDay] + '</button>' +
+      '</div>' +
+    '</li>';
+  }
+
+  function render() {
+    var all = G.searchRecipes(q.value, chip), total = G.allRecipes().length;
+    if (protein === 'ingen') all = all.filter(G.isVeg);
+    rows.innerHTML = all.length ? all.map(pickRow).join('') :
+      '<li class="pick__none">Ingen retter matcher “' + esc(q.value) + '”. <button type="button" class="link" data-act="own">Skriv din egen ret</button></li>';
+    shown.textContent = 'Viser ' + all.length + ' af ' + total + ' retter';
+    $('#findCount').textContent = total;
+    status.textContent = q.value.trim() ? all.length + (all.length === 1 ? ' resultat' : ' resultater') + ' for “' + q.value.trim() + '”' : 'søger i ' + total + ' retter …';
+  }
+
+  function addOwn(rec) {
+    G.openRecipeForm({ recipe: rec || null, onSave: function (saved) {
+      if (!rec) { chip = 'alle'; protein = 'alle'; q.value = ''; renderChips(); }
+      render();
+      G.toast(rec ? 'Retten er opdateret' : '“' + saved.name.split(' med ')[0] + '” står nu i opslaget');
+    } });
+  }
+
+  q.addEventListener('input', function () {
+    status.textContent = 'søger i ' + G.allRecipes().length + ' retter …';
+    window.clearTimeout(timer);
+    timer = window.setTimeout(render, G.RM ? 0 : 200);
+  });
+  chips.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-chip]');
+    var pb = e.target.closest('[data-prot]');
+    if (pb) { protein = pb.dataset.prot; renderChips(); render(); return; }
+    if (!b) return;
+    chip = b.dataset.chip; renderChips(); render();
+  });
+  $('#addOwn').addEventListener('click', function () { addOwn(); });
+
+  rows.addEventListener('change', function (e) {
+    var sel = e.target.closest('[data-day-select]'); if (!sel) return;
+    var row = sel.closest('.pick'), btn = row.querySelector('[data-act="choose"]');
+    btn.textContent = 'Vælg til ' + DAY_LABEL[sel.value];
+  });
+
+  rows.addEventListener('click', function (e) {
+    if (e.target.closest('[data-act="own"]')) { addOwn(); return; }
+    var b = e.target.closest('[data-act="choose"]'); if (!b) return;
+    var row = b.closest('.pick'), rec = G.recipeById(row.dataset.id);
+    if (!rec) return;
+    var day = row.querySelector('[data-day-select]').value;
+    var d = G.DISHES.filter(function (x) { return x.key === day; })[0];
+    if (!d) return;
+    var res = G.setDayRecipe(d, rec.id);
+    if (!res.ok) {
+      if (res.lockedBy) G.toast(G.lockedNote(d, res.lockedBy), { label: 'Lås op', href: 'index.html' });
+      return;
+    }
+    G.toast(d.dayFull + ' er nu “' + rec.name.split(' med ')[0] + '” · ' + fmt(rec.base[G.state.store]) + ' kr');
+    /* the pick is saved over 400 ms: show the work instead of a dead click */
+    var L = G.loader({ ms: 350, steps: ['Gemmer retten'], lines: ['Gemmer retten'] });
+    L.done(function () { window.location.href = 'index.html'; });
+  });
+
+  G.on(render);
+  renderChips(); render();
+});
+</script>
+</body>
+</html>

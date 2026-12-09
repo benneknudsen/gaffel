@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gaffel. — Ugestart</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/gaffel.css">
+<script defer src="assets/lenis.min.js"></script>
+<script defer src="assets/gaffel.js"></script>
+</head>
+<body data-page="ugestart" data-store="lidl">
+<a class="skip" href="#main">Spring til indhold</a>
+<header id="nav"></header>
+
+<main id="main">
+  <section class="phead intro" aria-labelledby="pTitle">
+    <p class="label fade" style="--i:0">Ugestart · fire trin</p>
+    <h1 class="phead__title" id="pTitle">
+      <span class="mask" style="--i:1"><span>Ny uge,</span></span>
+      <span class="mask" style="--i:2"><span>nye aviser.</span></span>
+    </h1>
+    <p class="phead__lead fade" style="--i:4">Vælg aftener og butikker. gaffel bruger de tilbud, du har hentet ind, og foreslår fire retter — intet er låst, før du siger til.</p>
+  </section>
+
+  <div id="flow">
+    <div class="progress" aria-live="polite">
+      <p class="label">Trin <span id="stepNo">1</span> af 4</p>
+      <div class="bar" id="stepBar" style="--tone:var(--terra)" role="presentation"><i></i></div>
+    </div>
+
+    <div class="steps steps--week" id="steps" data-cur="0">
+      <!-- 01 · Ugen -->
+      <section class="step" data-step="0" aria-labelledby="st0">
+        <h2 style="margin:0"><button type="button" class="step__head" data-goto="0">
+          <span class="label">01</span><span class="step__title" id="st0">Ugen</span><span class="step__sum" id="sum0"></span>
+        </button></h2>
+        <div class="step__body">
+          <div class="weekpick" role="group" aria-label="Vælg uge">
+            <button type="button" class="roundbtn" id="wkPrev" aria-label="Forrige uge"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <div class="od-field" aria-live="polite">
+              <span class="weekpick__no" data-bind="week">Uge 46</span>
+              <span class="label muted"><span data-bind="week-full">9.–15. nov 2026</span> · <span data-bind="week-status">ikke startet</span></span>
+            </div>
+            <button type="button" class="roundbtn" id="wkNext" aria-label="Næste uge"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
+          </div>
+          <p class="err" id="lockedMsg" hidden>Denne uge er allerede låst. Vælg en anden uge, eller lås en ret op i ugeoverblikket for at rette den.</p>
+
+          <div class="group">
+            <p class="label" id="daysLabel">Hvilke aftener (vælg 3–7)</p>
+            <div class="daychips" id="days" role="group" aria-labelledby="daysLabel"></div>
+            <p class="err" id="dayErr" hidden>Vælg mindst tre aftener, så der er en uge at planlægge.</p>
+          </div>
+
+          <div class="group">
+            <p class="label">Husstand</p>
+            <div class="od-row" style="justify-content:space-between;--od-gap:16px">
+              <p style="font-weight:500" data-bind="house">2 voksne + Sommer</p>
+              <a class="link" href="setup.html" aria-label="Ret husstand i Setup">ret</a>
+            </div>
+          </div>
+          <div class="step__nav" style="justify-content:flex-end"><button type="button" class="btn btn--ink" data-next="1" id="next0">Næste: butikker</button></div>
+        </div>
+      </section>
+
+      <!-- 02 · Butikker & aviser -->
+      <section class="step" data-step="1" aria-labelledby="st1">
+        <h2 style="margin:0"><button type="button" class="step__head" data-goto="1">
+          <span class="label">02</span><span class="step__title" id="st1">Butikker &amp; aviser</span><span class="step__sum" id="sum1"></span>
+        </button></h2>
+        <div class="step__body">
+          <fieldset class="opts">
+            <legend class="label">Kig i disse butikker</legend>
+            <div class="opts" id="flyers"></div>
+            <p class="err" id="shopErr" hidden>Vælg mindst én butik, hvis avis er live — ellers er der ingen tilbud at læse.</p>
+          </fieldset>
+          <div class="tfield">
+            <label class="label" for="zip">Postnummer (påkrævet)</label>
+            <input id="zip" type="text" inputmode="numeric" maxlength="4" value="8600" autocomplete="postal-code" aria-describedby="zipErr">
+            <p class="err" id="zipErr" hidden></p>
+          </div>
+          <label class="opt"><input type="checkbox" id="remember" checked><span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="opt__text"><span>Husk disse butikker til næste uge</span></span></label>
+          <p class="mononote">gaffel bruger kun de tilbudsaviser, du selv henter ind — ikke din historik.</p>
+          <div class="step__nav"><button type="button" class="btn btn--line" data-next="0">Tilbage</button><button type="button" class="btn btn--ink" data-next="2">Læs aviser</button></div>
+        </div>
+      </section>
+
+      <!-- 03 · Læs aviser -->
+      <section class="step" data-step="2" aria-labelledby="st2">
+        <h2 style="margin:0"><button type="button" class="step__head" data-goto="2">
+          <span class="label">03</span><span class="step__title" id="st2">Læs aviser</span><span class="step__sum" id="sum2"></span>
+        </button></h2>
+        <div class="step__body">
+          <ul class="reads" id="reads"></ul>
+          <p class="estimate" id="readSum" role="status" aria-live="polite">Læser aviser …</p>
+          <div class="step__nav"><button type="button" class="btn btn--line" data-next="1">Tilbage</button><button type="button" class="btn btn--ink" data-next="3" id="toSugg" disabled>Foreslå ugens retter</button></div>
+        </div>
+      </section>
+
+      <!-- 04 · Forslag -->
+      <section class="step" data-step="3" aria-labelledby="st3">
+        <h2 style="margin:0"><button type="button" class="step__head" data-goto="3">
+          <span class="label">04</span><span class="step__title" id="st3">Forslag</span><span class="step__sum" id="sum3"></span>
+        </button></h2>
+        <div class="step__body">
+          <p class="muted" style="font-size:var(--fs-small)">Fire forslag ud fra de tilbud, du har hentet ind. De er kladder: behold dem, eller skift til et alternativ.</p>
+          <p class="mononote" id="dayNote" hidden>Prototypen har retter til man, tir, tor og fre. Dit valg af aftener er gemt, men forslagene følger de fire.</p>
+          <div class="genrow">
+            <button type="button" class="btn btn--ink btn--small" id="suggSuggest">Foreslå igen</button>
+            <button type="button" class="btn btn--line btn--small" id="suggRandom">Overrask mig</button>
+            <button type="button" class="btn btn--line btn--small" id="suggOffers">Ud fra avisen</button>
+            <a class="btn btn--line btn--small" href="opskrifter.html">Søg i retter</a>
+          </div>
+          <div id="suggBalance" class="balance__slot" aria-live="polite"></div>
+          <ul id="suggs"></ul>
+          <p class="estimate" id="estimate"></p>
+          <div class="step__nav"><button type="button" class="btn btn--line" data-next="2">Tilbage</button><button type="button" class="btn btn--terra" id="lockBtn">Lås ugen og lav indkøbsliste</button></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <section class="done field-dark field-inset on-dark" id="done" aria-labelledby="doneTitle" hidden>
+    <p class="label">Ugen er låst</p>
+    <h2 class="h2" id="doneTitle" tabindex="-1"><span data-bind="week">Uge 46</span> er klar.</h2>
+    <dl>
+      <div><dt class="label">Aftener</dt><dd id="dDays"></dd></div>
+      <div><dt class="label">Butikker</dt><dd id="dShops"></dd></div>
+      <div><dt class="label">Kurv</dt><dd><span class="num"><span data-bind="total">198,35</span> kr</span> hos <span data-bind="store-full">Lidl Silkeborg</span></dd></div>
+    </dl>
+    <div class="od-cluster" style="--od-gap:16px">
+      <a class="btn btn--chalk" href="shopping.html">Åbn indkøbslisten</a>
+      <a class="btn btn--line" href="index.html">Se ugeoverblikket</a>
+    </div>
+  </section>
+  <p class="wrap" style="padding-bottom:var(--s7)"><a class="link" href="setup.html?done=1">Ret opsætning</a></p>
+</main>
+<footer id="footer"></footer>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var G = window.Gaffel; if (!G) return;
+  var $ = G.$, $$ = G.$$, esc = G.esc, fmt = G.fmt;
+  var CHECK = '<span class="opt__mark"><svg class="od-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
+  var MATCH = { lidl: 7, rema: 4 }; /* demo: offers that fit the household, 7 + 4 = 11 */
+  var wrap = $('#steps'), steps = $$('.step', wrap);
+  var cur = 0, max = 0, wkNo = null, days = [], sel = [], readSig = '', timers = [], rows = {}, swapping = null;
+
+  /* Ugestart opens on the next week that has not been started */
+  if (!G.isNew()) {
+    var open = G.WEEK_NOS.filter(function (n) { return G.weekStatusOf(n) === 'new'; })[0];
+    if (open) G.setWeek(open, { silent: true });
+  }
+
+  function sig() { return wkNo + '|' + sel.join(','); }
+  function liveSel() { return sel.filter(function (k) { return G.state.offers[k] && G.state.offers[k].live; }); }
+  function sync() {
+    wkNo = G.state.week; days = G.state.days.slice(); sel = G.state.stores.slice();
+    stopRead(); readSig = ''; swapping = null; max = 0;
+  }
+
+  /* ───────── 01 · week, evenings ───────── */
+  function paintWeek() {
+    var i = G.WEEK_NOS.indexOf(G.state.week), locked = G.state.weekStatus === 'locked';
+    $('#wkPrev').disabled = i === 0;
+    $('#wkNext').disabled = i === G.WEEK_NOS.length - 1;
+    $('#lockedMsg').hidden = !locked;
+    $('#next0').disabled = locked;
+    $('#days').innerHTML = G.DAYS.map(function (d) {
+      return '<button type="button" class="daychip" data-day="' + d[0] + '" aria-pressed="' + (days.indexOf(d[0]) !== -1) + '">' + d[1] + '</button>';
+    }).join('');
+  }
+  $('#wkPrev').addEventListener('click', function () { G.setWeek(G.WEEK_NOS[G.WEEK_NOS.indexOf(G.state.week) - 1]); (this.disabled ? $('#wkNext') : this).focus(); });
+  $('#wkNext').addEventListener('click', function () { G.setWeek(G.WEEK_NOS[G.WEEK_NOS.indexOf(G.state.week) + 1]); (this.disabled ? $('#wkPrev') : this).focus(); });
+  $('#days').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-day]'); if (!b) return;
+    var k = b.dataset.day, i = days.indexOf(k);
+    if (i === -1) days.push(k); else days.splice(i, 1);
+    days = G.DAYS.map(function (d) { return d[0]; }).filter(function (d) { return days.indexOf(d) !== -1; });
+    b.setAttribute('aria-pressed', String(i === -1));
+    if (days.length >= 3) $('#dayErr').hidden = true;
+    summaries();
+  });
+
+  /* ───────── 02 · stores and their flyers ───────── */
+  function flyerStatus(k) {
+    var o = G.state.offers[k] || {}, on = sel.indexOf(k) !== -1;
+    if (o.live) return '<b>Live nu</b> · læst ' + o.count + ' tilbud';
+    if (o.day) return on ? 'venter til ' + esc(o.day) : 'kommer ' + esc(o.day);
+    return 'ingen avis denne uge';
+  }
+  function renderStores() {
+    $('#flyers').innerHTML = Object.keys(G.FLYERS).map(function (k) {
+      return '<label class="opt"><input type="checkbox" name="wstore" value="' + k + '"' + (sel.indexOf(k) !== -1 ? ' checked' : '') + '>' + CHECK +
+        '<span class="opt__text"><span>' + esc(G.FLYERS[k].name) + '</span><small>Avis uge ' + G.state.week + ' · <span data-flyer="' + k + '">' + flyerStatus(k) + '</span></small></span></label>';
+    }).join('');
+    $('#shopErr').hidden = true;
+  }
+  $('#flyers').addEventListener('change', function () {
+    sel = $$('input[name="wstore"]:checked').map(function (i) { return i.value; });
+    $$('[data-flyer]').forEach(function (el) { el.innerHTML = flyerStatus(el.dataset.flyer); });
+    if (liveSel().length) $('#shopErr').hidden = true;
+    max = Math.min(max, 1); stopRead(); readSig = '';
+    show(cur, false);
+  });
+  function vZip() {
+    var input = $('#zip'), err = $('#zipErr'), z = input.value.trim(), msg = '';
+    if (!/^\d{4}$/.test(z)) msg = 'Et dansk postnummer har fire cifre, fx 8600.';
+    else if (z !== '8600') msg = 'Prototypen dækker kun 8600 Silkeborg — skriv 8600 for at fortsætte.';
+    err.textContent = msg; err.hidden = !msg;
+    if (msg) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
+    return !msg;
+  }
+  $('#zip').addEventListener('blur', vZip);
+
+  /* ───────── 03 · reading the flyers: a status list, not a spinner ───────── */
+  function stopRead() { timers.forEach(function (t) { window.clearTimeout(t); }); timers = []; }
+  function renderRead() {
+    $('#reads').innerHTML = Object.keys(G.FLYERS).map(function (k) {
+      return '<li class="read"><span class="read__name">' + esc(G.FLYERS[k].name) + '</span><span class="read__steps">' +
+        rows[k].map(function (s) {
+          var mark = s.state === 'done' ? G.icon('check') : (s.state === 'run' ? G.icon('sync') : '');
+          return '<span class="read__s" data-state="' + s.state + '">' + mark + esc((s.state === 'skip' ? '— ' : '') + s.text) + '</span>';
+        }).join('') + '</span></li>';
+    }).join('');
+  }
+  function readSummary() {
+    var live = liveSel(), waiting = sel.length - live.length;
+    var offers = live.reduce(function (a, k) { return a + G.state.offers[k].count; }, 0);
+    var match = live.reduce(function (a, k) { return a + (MATCH[k] || 0); }, 0);
+    return live.length + (live.length === 1 ? ' butik' : ' butikker') + ' læst' + (waiting ? ' · ' + waiting + ' venter' : '') +
+      ' · ' + offers + ' tilbud · ' + match + ' varer matcher din husstand';
+  }
+  function startRead() {
+    stopRead();
+    var q = [], btn = $('#toSugg');
+    btn.disabled = true; $('#readSum').textContent = 'Læser aviser …';
+    Object.keys(G.FLYERS).forEach(function (k) {
+      var o = G.state.offers[k] || {}, n = o.count;
+      if (sel.indexOf(k) === -1) { rows[k] = [{ state: 'skip', text: 'ikke valgt' }]; return; }
+      if (!o.live) { rows[k] = [{ state: 'skip', text: 'springer over (' + (o.day ? 'avis kommer ' + o.day : 'ingen avis') + ')' }]; return; }
+      rows[k] = [{ state: 'wait', text: 'hentes' }, { state: 'wait', text: n + ' tilbud' }, { state: 'wait', text: 'datoer' }];
+      var set = function (i, state, text) { rows[k][i] = { state: state, text: text }; };
+      q.push([280, function () { set(0, 'run', 'læser avis …'); }]);
+      q.push([320, function () { set(0, 'done', 'hentet'); set(1, 'run', '0 af ' + n + ' tilbud …'); }]);
+      [1, 2, 3].forEach(function (j) { q.push([240, function () { set(1, 'run', Math.round(n * j / 4) + ' af ' + n + ' tilbud …'); }]); });
+      q.push([300, function () { set(1, 'done', n + ' tilbud læst'); set(2, 'run', 'tjekker datoer …'); }]);
+      q.push([360, function () { set(2, 'done', 'datoer tjekket'); }]);
+    });
+    q.push([200, function () { readSig = sig(); $('#readSum').textContent = readSummary(); btn.disabled = false; summaries(); }]);
+    renderRead();
+    if (G.RM) { q.forEach(function (s) { s[1](); }); renderRead(); return; }
+    (function next(i) {
+      if (i >= q.length) return;
+      timers.push(window.setTimeout(function () { q[i][1](); renderRead(); next(i + 1); }, q[i][0]));
+    })(0);
+  }
+
+  /* ───────── 04 · suggestions (drafts) ───────── */
+  function shortName(n) { return n.split(' med ')[0]; }
+  function renderSugg() {
+    var s = G.state;
+    $('#suggs').innerHTML = G.DISHES.map(function (d) {
+      var who = s.lock[d.id], kept = !!s.kept[d.id], main, v = G.shown('d' + d.id), rec = G.dayRecipe(d);
+      if (swapping === d.id) {
+        var alts = G.altsFor(d);
+        main = '<div class="alts" role="group" aria-label="Alternativer til ' + esc(d.dayFull.toLowerCase()) + '">' +
+          alts.map(function (a) {
+            var r = a.recipe, tone = a.delta > 0 ? 'ochre' : (a.delta < 0 ? 'sage' : '');
+            var word = a.delta > 0 ? 'dyrere' : (a.delta < 0 ? 'billigere' : 'samme pris');
+            return '<button type="button" class="alt" data-act="pick" data-id="' + d.id + '" data-recipe="' + esc(r.id) + '">' +
+              '<span class="alt__name">' + esc(r.name) + '</span>' +
+              '<span class="alt__meta"><span class="label muted">' + esc(G.CATS[r.cat]) + ' · ' + r.minutes + ' min</span>' +
+              (G.saveOf(r) ? '<span class="chip" data-tone="ochre">Avistilbud</span>' : '') +
+              '<span class="chip" data-tone="' + tone + '">' + G.diff(a.delta) + ' · ' + word + '</span></span></button>';
+          }).join('') +
+          '<button type="button" class="alt alt--keep" data-act="own" data-id="' + d.id + '"><span class="alt__name">Skriv din egen ret</span>' + G.icon('arrow') + '</button>' +
+          '<button type="button" class="alt alt--keep" data-act="cancel" data-id="' + d.id + '"><span class="alt__name">Behold ' + esc(shortName(G.dayName(d)).toLowerCase()) + '</span>' + G.icon('arrow') + '</button></div>';
+      } else {
+        var recipeHref = 'opskrift.html?dag=' + d.key, openable = rec && !G.isNew();
+        main = (openable
+            ? '<h3 class="sugg__name"><a href="' + recipeHref + '" aria-label="' + esc('Åbn opskriften til ' + d.dayFull.toLowerCase() + ': ' + shortName(G.dayName(d))) + '">' + esc(G.dayName(d)) + '</a></h3>'
+            : '<h3 class="sugg__name">' + esc(G.dayName(d)) + '</h3>') +
+          '<p class="sugg__note"><span class="label">Til Sommer</span> ' + esc(rec ? rec.kid : '') + '</p>' +
+          '<p class="mononote">' + esc(G.CATS[(rec || {}).cat] || '') + ' · ' + ((rec || {}).minutes || '') + ' min' + (G.saveOf(rec) ? ' · Avistilbud spar ' + fmt(G.saveOf(rec)) + ' kr' : '') + '</p>' +
+          (who ? '<span class="chip" data-tone="sage">Låst af ' + esc(who) + '</span>' :
+            '<div class="sugg__acts">' +
+              '<button type="button" class="btn btn--small ' + (kept ? 'btn--ink' : 'btn--line') + '" data-act="keep" data-id="' + d.id + '" aria-pressed="' + kept + '">' + (kept ? G.icon('check') + 'Beholdt' : 'Behold') + '</button>' +
+              '<button type="button" class="btn btn--line btn--small" data-act="swap" data-id="' + d.id + '">Skift</button>' +
+            '</div>');
+      }
+      return '<li class="sugg"><span class="label">' + d.day + '</span><div class="sugg__main">' + main + '</div>' +
+        '<p class="sugg__price"><span ' + G.priceAttrs(d) + '>' + fmt(v != null ? v : G.priceOf(d, s.store)) + '</span> kr</p></li>';
+    }).join('');
+    var vsRema = s.store !== 'rema' && s.stores.indexOf('rema') !== -1;
+    $('#estimate').innerHTML = 'Estimeret kurv: <span class="num"><span data-bind="total"></span> kr</span> hos ' + esc(G.STORES[s.store].name) +
+      (vsRema ? ' · <span class="num"><span data-bind="saving"></span> kr</span> billigere end REMA' : '');
+    $('#dayNote').hidden = days.join(',') === 'man,tir,tor,fre';
+    $('#suggBalance').innerHTML = G.balanceHtml(G.balanceOf(G.weekRecipes()));
+  }
+  function focusAct(act, id) { var b = $('[data-act="' + act + '"][data-id="' + id + '"]', $('#suggs')) || $('[data-act="swap"][data-id="' + id + '"]', $('#suggs')); if (b) b.focus(); }
+  $('#suggs').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]'); if (!b) return;
+    var id = Number(b.dataset.id), s = G.state, d = G.dish(id), act = b.dataset.act;
+    if (act === 'keep') { s.kept[id] = !s.kept[id]; G.commit(); focusAct('keep', id); }
+    else if (act === 'swap') { swapping = id; renderSugg(); G.paint(); focusAct('pick', id); }
+    else if (act === 'cancel') { swapping = null; renderSugg(); G.paint(); focusAct('swap', id); }
+    else if (act === 'own') {
+      var dayKey = d.key;
+      swapping = null; renderSugg(); G.paint();
+      G.openRecipeForm({ day: dayKey, onSave: function (rec) {
+        s.recipe[dayKey] = rec.id; G.commit();
+        G.toast(d.dayFull + ' er nu “' + rec.name.split(' med ')[0] + '” · ' + fmt(rec.base[s.store]) + ' kr');
+      } });
+    } else if (act === 'pick') {
+      var before = G.priceOf(d, s.store);
+      var rec = G.chooseRecipe(d, b.dataset.recipe);
+      var dl = G.round2(G.priceOf(d, s.store) - before);
+      s.kept[id] = false; swapping = null;
+      G.commit(); focusAct('swap', id);
+      G.toast(d.dayFull + ' er skiftet til “' + shortName(rec.name) + '” · ' + G.diff(dl));
+    }
+  });
+  $('#suggs').addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && swapping) { var id = swapping; swapping = null; renderSugg(); G.paint(); focusAct('swap', id); }
+  });
+
+  /* ───────── Step flow ───────── */
+  function summaries() {
+    var s = G.state, live = liveSel();
+    $('#sum0').textContent = 'Uge ' + s.week + ' · ' + days.length + (days.length === 1 ? ' aften' : ' aftener');
+    $('#sum1').textContent = sel.length + (sel.length === 1 ? ' butik' : ' butikker') + ' · ' + ($('#zip').value.trim() || '—');
+    $('#sum2').textContent = readSig === sig() ? live.reduce(function (a, k) { return a + s.offers[k].count; }, 0) + ' tilbud læst' : '';
+    $('#sum3').textContent = max >= 3 && !G.isNew() ? fmt(G.total(s.store)) + ' kr' : '';
+  }
+  function validate(i) {
+    if (i === 0) {
+      if (G.state.weekStatus === 'locked') return false;
+      var ok = days.length >= 3; $('#dayErr').hidden = ok;
+      if (!ok) { var c = $('.daychip', $('#days')); if (c) c.focus(); }
+      return ok;
+    }
+    if (i === 1) {
+      var z = vZip(), st = liveSel().length > 0; $('#shopErr').hidden = st;
+      if (!z) $('#zip').focus();
+      return z && st;
+    }
+    if (i === 2) return readSig === sig();
+    return true;
+  }
+  function show(i, focus) {
+    var entering = i !== cur;
+    cur = i; if (i > max) max = i;
+    wrap.dataset.cur = i;
+    steps.forEach(function (el, k) {
+      var active = k === i, head = $('.step__head', el);
+      el.classList.toggle('is-active', active);
+      $('.step__body', el).inert = !active;
+      head.disabled = k > max;
+      if (active) head.setAttribute('aria-current', 'step'); else head.removeAttribute('aria-current');
+    });
+    $('#stepNo').textContent = i + 1;
+    $('#stepBar').style.setProperty('--p', (i + 1) / 4);
+    if (i !== 2) stopRead();
+    if (i === 2 && readSig !== sig() && (entering || !timers.length)) startRead();
+    if (i === 3) {
+      /* the week becomes a draft here; nothing is locked yet */
+      if (entering) G.startWeek({ days: days, stores: sel, remember: $('#remember').checked });
+      renderSugg(); G.paint();
+    }
+    summaries();
+    if (focus) { var f = $('input, button:not([disabled])', $('.step__body', steps[i])); if (f) f.focus(); }
+  }
+  function go(i) {
+    if (i > cur) { for (var k = cur; k < i; k++) { if (!validate(k)) { if (k !== cur) show(k, false); return; } } }
+    show(i, true);
+  }
+  wrap.addEventListener('click', function (e) {
+    var n = e.target.closest('[data-next]'); if (n && !n.disabled) { go(Number(n.dataset.next)); return; }
+    var g = e.target.closest('[data-goto]'); if (g && !g.disabled) go(Number(g.dataset.goto));
+  });
+  wrap.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.id === 'zip') { e.preventDefault(); go(2); }
+  });
+
+  function gen(mode) {
+    var ids = G.buildPlan(mode);
+    if (!ids || ids.length < 4) {
+      G.toast(mode === 'avis' ? 'Der er ikke fire tilbudsretter nok i banken i denne uge' : 'Der er ikke nok retter i banken til et forslag');
+      return;
+    }
+    swapping = null;
+    G.applyPlan(ids);
+    var st = G.planStats(ids);
+    var head = mode === 'overrask' ? 'Ny uge' : (mode === 'avis' ? 'Ud fra avisen' : 'Forslag klar');
+    G.toast(head + ' · ' + st.offers + ' tilbudsmatcher · ' + fmt(st.total) + ' kr');
+  }
+  $('#suggSuggest').addEventListener('click', function () { gen('foreslaa'); });
+  $('#suggRandom').addEventListener('click', function () { gen('overrask'); });
+  $('#suggOffers').addEventListener('click', function () { gen('avis'); });
+
+  $('#lockBtn').addEventListener('click', function () {
+    G.lockWeek();
+    var s = G.state;
+    $('#dDays').textContent = G.DAYS.filter(function (d) { return s.days.indexOf(d[0]) !== -1; }).map(function (d) { return d[1]; }).join(' · ');
+    $('#dShops').textContent = s.stores.map(function (k) { return G.FLYERS[k].name; }).join(', ');
+    $('#flow').hidden = true; $('#done').hidden = false;
+    $('#doneTitle').focus();
+    /* kort blink med liv, ikke en ny skærm: to trin, derefter videre */
+    var L = G.loader({
+      label: 'Uge ' + s.week + ' · start',
+      steps: ['Låser ugen', 'Regner kurven'],
+      lines: ['Låser ugen', 'Regner kurven'],
+      ms: G.RM ? 150 : 450
+    });
+    L.done(function () {
+      /* the done state stays as the way forward if the preview blocks navigation */
+      window.location.href = 'shopping.html';
+    });
+  });
+
+  G.on(function () {
+    if (G.state.week !== wkNo) {
+      sync();
+      $('#done').hidden = true; $('#flow').hidden = false;
+      renderStores(); paintWeek(); show(0, false);
+    } else {
+      paintWeek();
+      if (cur === 3) renderSugg();
+      summaries();
+    }
+  });
+
+  sync(); renderStores(); paintWeek(); show(0, false);
+
+  /* opsætningen er lige gemt på setup.html: toasten hører til her, hvor ugen tager over */
+  try {
+    if (window.sessionStorage.getItem('gaffel:setup-just-saved') === '1') {
+      window.sessionStorage.removeItem('gaffel:setup-just-saved');
+      G.toast('Opsætningen er gemt');
+    }
+  } catch (e) { /* ingen sessionStorage */ }
+});
+</script>
+</body>
+</html>
