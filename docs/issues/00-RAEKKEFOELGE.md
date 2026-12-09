@@ -60,3 +60,11 @@ PR #1 (handoff-bundtet) optog nummer 1, så issue-filerne `01`–`06` blev GitHu
 | `06-ugestart.md` | [#7](https://github.com/benneknudsen/gaffel/issues/7) | #6 |
 
 `depends_on` i front-matter bruger filnumrene (1–6), GitHub-kolonnen bruger issue-numrene.
+
+## Welle 1 — tillæg
+
+| Fil | GitHub | Formål | Gate |
+|---|---|---|---|
+| `07-ci.md` | #9 | GitHub Actions: `tsc` + `build` på hver PR og på `main` | `npx tsc --noEmit && npm run build` |
+
+`07-ci.md` blev tilføjet mens welle 1 kørte: `gh pr checks` svarede `no checks reported`, så tredje port (auto-merge) kunne ikke hvile på GitHub. Workflowet er nu på `main`, og PR'er får checks fra første push.
