@@ -31,7 +31,9 @@ som skjult klient-state.
 ## 2. Stacken, låst
 
 Next.js 16.4.6 · React 19.3.1 · TypeScript strict · SQLite via Drizzle + better-sqlite3 ·
-PWA via Serwist · Vercel AI SDK 7 (BYOK) · ingen Tailwind.
+PWA via Serwist · Vercel AI SDK 7 (BYOK) · `@ui-sdk/react` + `@ui-sdk/core` 0.1.0-beta.17
+(behaviors frem for komponenter, pinnet — sider importerer aldrig `@ui-sdk/*` direkte) ·
+`@number-flow/react` til levende priser · ingen Tailwind.
 
 `design/tokens.css` er den **eneste** farvekilde. Prototypen har 63 custom properties i `:root`
 (`design/reference/assets/gaffel.css` linje 1–70): ti farver (`--chalk`, `--paper`, `--ink`,
@@ -77,10 +79,10 @@ to moduler ved install. Se `design/reference/VENDORED.md`.
 
 ## 6. Gates
 
-- `npm run check` (lint + format)
-- `npx tsc --noEmit`
-- `npm test -- --run`
-- E2E senere: `npm run test:e2e`
+Porten er `npx tsc --noEmit && npm run build` plus den manuelle a11y-tjekliste i
+`kodefase-beslutninger.md` §1.9, noteret i PR-beskrivelsen. **Intet test-framework i første
+iteration** (§0): Playwright kommer først når flows er stabile. E2E hedder derfor ikke noget
+endnu — det er ikke en glemt gate.
 
 Definition of done pr. issue: porten kørt og grøn i den faktiske arbejdstræ, ikke citeret fra en
 tidligere kørsel.

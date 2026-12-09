@@ -3,7 +3,7 @@ title: "feat(<område>): <hvad der bliver muligt, i bydeform>"
 labels: ["type: feature", "area: <ui|data|pwa|ai|infra>", "wave: <1|2|3>"]
 branch: feat/<kort-slug>
 depends_on: []
-gate: "npm run check && npx tsc --noEmit && npm test -- --run"
+gate: "npx tsc --noEmit && npm run build"
 ---
 
 ## Kontekst
