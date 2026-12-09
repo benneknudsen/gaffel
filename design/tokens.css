@@ -77,4 +77,12 @@
   --t-mask: 900ms;
   --stagger: 60ms;
   --intro-step: 80ms;
+
+  /* afledte tekstfarver på tint — prototypens .chip[data-tone]-regler,
+     flyttet hertil så globals.css ikke bærer hex-literaler (HANDOFF §2) */
+  --chip-sage: #33422D;
+  --chip-ochre: #5E3F06;
+  --chip-clay: #6B2415;
+  --chip-blue: #2D4257;
+  --chip-terra: #7A2B16;
 }
