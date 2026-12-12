@@ -1,6 +1,7 @@
 // Week-start flow helpers ported from design/reference/ugestart.html's inline
 // script (lines 141-448) on top of the prototype's gaffel.js. Pure functions
 // return data/texts; the client island draws and owns all DOM and timers.
+// The simulated flyer reading is marked as demo in the UI (#20).
 
 import { fmt, isNew, total, type Balance, type PlanMode, type WeekState } from './gaffel-state';
 
@@ -10,7 +11,8 @@ export interface FlyerStatusView {
 }
 
 /* Flyer status per shop, as in ugestart.html flyerStatus(): live shops lead
-   with a bold "Live nu", waiting shops say when their flyer comes. */
+   with a bold "Eksempel · Live nu" (simulated, marked as demo per #20),
+   waiting shops say when their flyer comes. */
 export function flyerStatus(
   offers: WeekState['offers'],
   sel: string[],
@@ -18,12 +20,12 @@ export function flyerStatus(
 ): FlyerStatusView {
   const o = offers[k] || { live: false, day: '', count: 0 };
   const on = sel.indexOf(k) !== -1;
-  if (o.live) return { bold: 'Live nu', rest: ' · læst ' + o.count + ' tilbud' };
+  if (o.live) return { bold: 'Eksempel · Live nu', rest: ' · simuleret, eks. ' + o.count + ' tilbud' };
   if (o.day) return { bold: null, rest: on ? 'venter til ' + o.day : 'kommer ' + o.day };
   return { bold: null, rest: 'ingen avis denne uge' };
 }
 
-/* Demo matches per live shop: offers that fit the household (7 + 4 = 11). */
+/* Demo matches (simulated) per live shop: offers that fit the household (7 + 4 = 11). */
 export const MATCH: Record<string, number> = { lidl: 7, rema: 4 };
 
 /* The read signature: re-entering step 03 only re-reads when week or shops changed. */
@@ -36,7 +38,7 @@ export function readSummaryFor(live: string[], sel: string[], offers: number, ma
   return (
     live.length +
     (live.length === 1 ? ' butik' : ' butikker') +
-    ' læst' +
+    ' simuleret' +
     (waiting ? ' · ' + waiting + ' venter' : '') +
     ' · ' +
     offers +
@@ -145,7 +147,7 @@ export function summariesFor(
   const sum1 = sel.length + (sel.length === 1 ? ' butik' : ' butikker') + ' · ' + (zip.trim() || '—');
   const sum2 =
     readSig === sigFor(state.week, sel)
-      ? live.reduce((a, k) => a + state.offers[k].count, 0) + ' tilbud læst'
+      ? live.reduce((a, k) => a + state.offers[k].count, 0) + ' tilbud simuleret'
       : '';
   const sum3 = max >= 3 && !isNew(state) ? fmt(total(state, state.store)) + ' kr' : '';
   return [sum0, sum1, sum2, sum3];

@@ -2,7 +2,8 @@
 // design/reference/ugestart.html (inline script lines 141-448). First render
 // is the deterministic seed week (46, new) handed in by the server component;
 // persisted state hydrates on mount and opens on the first unstarted week.
-// Step 03's flyer reading is a simulated status list — no network calls.
+// Step 03's flyer reading is a simulated status list — no network calls;
+// the simulated/demo reading is marked as such in the UI (#20).
 
 "use client";
 
@@ -354,7 +355,7 @@ export function WeekStartView({
   const [max, setMax] = useState(0);
   const [readSig, setReadSig] = useState('');
   const [rows, setRows] = useState<Record<string, ReadRow[]>>({});
-  const [readSumText, setReadSumText] = useState('Læser aviser …');
+  const [readSumText, setReadSumText] = useState('Simulerer avislæsning …');
   const [dayError, setDayError] = useState(false);
   const [shopError, setShopError] = useState(false);
   const [zipError, setZipError] = useState('');
@@ -496,7 +497,7 @@ export function WeekStartView({
   function startRead() {
     stopRead();
     setReadSig('');
-    setReadSumText('Læser aviser …');
+    setReadSumText('Simulerer avislæsning …');
     const q: Array<[number, () => void]> = [];
     const initialRows: Record<string, ReadRow[]> = {};
     Object.keys(FLYERS).forEach((k) => {
@@ -517,11 +518,11 @@ export function WeekStartView({
         { state: 'wait', text: n + ' tilbud' },
         { state: 'wait', text: 'datoer' },
       ];
-      q.push([280, () => setRow(k, 0, 'run', 'læser avis …')]);
+      q.push([280, () => setRow(k, 0, 'run', 'simulerer avislæsning (demo) …')]);
       q.push([
         320,
         () => {
-          setRow(k, 0, 'done', 'hentet');
+          setRow(k, 0, 'done', 'simuleret hentet (demo)');
           setRow(k, 1, 'run', '0 af ' + n + ' tilbud …');
         },
       ]);
@@ -531,11 +532,11 @@ export function WeekStartView({
       q.push([
         300,
         () => {
-          setRow(k, 1, 'done', n + ' tilbud læst');
-          setRow(k, 2, 'run', 'tjekker datoer …');
+          setRow(k, 1, 'done', n + ' tilbud (demo)');
+          setRow(k, 2, 'run', 'tjekker datoer (demo) …');
         },
       ]);
-      q.push([360, () => setRow(k, 2, 'done', 'datoer tjekket')]);
+      q.push([360, () => setRow(k, 2, 'done', 'datoer tjekket (demo)')]);
     });
     const finalSig = sig;
     const offersTotal = liveSel.reduce((a, k) => a + (weekState.offers[k] ? weekState.offers[k].count : 0), 0);
@@ -634,7 +635,7 @@ export function WeekStartView({
     setShopError(false);
     setZipError('');
     setRows({});
-    setReadSumText('Læser aviser …');
+    setReadSumText('Simulerer avislæsning …');
     setDialogDay(null);
     pendingFocusRef.current =
       idx === 0 ? '#wkNext' : idx === WEEK_NOS.length - 1 ? '#wkPrev' : delta < 0 ? '#wkPrev' : '#wkNext';
@@ -1060,6 +1061,7 @@ export function WeekStartView({
         </span>
       </label>
       <p className="mononote">gaffel bruger kun de tilbudsaviser, du selv henter ind — ikke din historik.</p>
+      <p className="mononote">Demo: avisstatus og tilbudstal er simulerede — gaffel henter ingen aviser endnu.</p>
       <div className="step__nav">
         <button type="button" className="btn btn--line" data-next="0" onClick={() => go(0)}>
           Tilbage
@@ -1105,7 +1107,7 @@ export function WeekStartView({
     /* 04 · Forslag */
     <>
       <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
-        Fire forslag ud fra de tilbud, du har hentet ind. De er kladder: behold dem, eller skift til et alternativ.
+        Fire forslag ud fra eksempeltilbud (demo). De er kladder: behold dem, eller skift til et alternativ.
       </p>
       <p className="mononote" id="dayNote" hidden={!dayNoteVisible(days)}>
         Prototypen har retter til man, tir, tor og fre. Dit valg af aftener er gemt, men forslagene følger de fire.
@@ -1140,7 +1142,7 @@ export function WeekStartView({
         <span className="num">
           <span data-bind="total">{fmt(total(weekState, weekState.store, own))}</span> kr
         </span>{' '}
-        hos {STORES[weekState.store].name}
+        · eksempelpriser (demo) hos {STORES[weekState.store].name}
         {vsRema ? (
           <>
             {' '}

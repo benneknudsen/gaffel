@@ -715,7 +715,7 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
                 </p>
               </div>
               <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
-                Prototype: linjerne er eksempel-data for Lidl Silkeborg — en uploadet fil bliver vist, men ikke aflæst.
+                Demo (prototype): linjerne er eksempel-data for Lidl Silkeborg — en uploadet fil bliver vist, men ikke aflæst.
               </p>
               <button
                 type="button"
