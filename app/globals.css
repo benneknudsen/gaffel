@@ -196,6 +196,7 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
 .seg button { min-height: 44px; padding: 0 14px; border-radius: var(--r-pill); font: 500 12px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; transition: background-color var(--t-fast), color var(--t-fast); }
 .seg button[aria-pressed="true"] { background: var(--espresso); color: var(--chalk); }
 .seg button[disabled] { opacity: .45; cursor: not-allowed; }
+.seg [data-slot="toggle"][aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 @media (hover: hover) { .seg button[aria-pressed="false"]:not([disabled]):hover { background: color-mix(in srgb, var(--ink) 8%, transparent); } }
 @media (max-width: 899px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--s7); } .stat:nth-child(3) { padding-left: 0; border-left: 0; } }
 @media (max-width: 479px) { .stat { padding-inline: var(--s4); } }
@@ -1146,4 +1147,11 @@ body.is-cook main { padding-bottom: 0; }
   .cook__navbtn:hover, .cook__navbtn:active { transform: none !important; }
 }
 @keyframes coach-fade-out { to { opacity: 0; } }
+
+/* ui-sdk parts on index: Toggle buttons carry the .seg look, dialog backdrop dims like .dlg::backdrop */
+.seg [data-slot="toggle"] { border: 0; background: transparent; }
+.seg [data-slot="toggle"][aria-pressed="true"] { background: var(--espresso); color: var(--chalk); }
+[data-slot="dialog-backdrop"] { background: color-mix(in srgb, var(--ink) 55%, transparent); }
+.dlg [data-slot="dialog-close"] { border: 0; background: transparent; }
+.dlg [data-slot="dialog-close"].btn--line { box-shadow: inset 0 0 0 1px currentColor; }
 }
