@@ -5,10 +5,10 @@ Projektrod: `/Users/macmini/code/gaffel`. Arbejd herfra og ingen andre steder.
 ## Porten
 
 ```bash
-npx tsc --noEmit && npm run build
+npx tsc --noEmit && npm run build && npm test -- --run --reporter=dot
 ```
 
-Ingen delvise porte: begge kommandoer, i den rækkefølge, i den faktiske arbejdstræ. Der er **intet test-framework** i denne welle — tilføj ikke vitest, jest eller Playwright for at "opfylde" noget.
+Ingen delvise porte: alle tre kommandoer, i den rækkefølge, i den faktiske arbejdstræ. v1 kører automatiske regressionstests med Vitest (Node-miljø) via `npm test` (#19); UI/E2E er et særskilt issue.
 
 ## Ufravigelige regler
 
