@@ -148,9 +148,8 @@ v1. Se `design/reference/VENDORED.md`.
 
 Porten er `npx tsc --noEmit && npm run build` plus den manuelle a11y-tjekliste i
 `kodefase-beslutninger.md` §1.9, noteret i PR-beskrivelsen. Det er den port, CI kører på hver PR
-og på `main` (`.github/workflows/ci.yml`). **Intet test-framework i første iteration** (§0):
-Playwright kommer først når flows er stabile. E2E hedder derfor ikke noget endnu — det er ikke en
-glemt gate. Automatiske regressionstests er første v1-opgave (#19) og findes ikke i dag.
+og på `main` (`.github/workflows/ci.yml`). Tests kører med Vitest (Node-miljø) via `npm test`;
+#19 er landets testgrundlag. UI/E2E er et særskilt issue.
 
 Definition of done pr. issue: porten kørt og grøn i den faktiske arbejdstræ, ikke citeret fra en
 tidligere kørsel. En grøn port er en kodegate — ikke en produktaccept af v1.

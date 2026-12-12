@@ -17,7 +17,16 @@ Porten, som også kører i CI på hver PR:
 npx tsc --noEmit && npm run build
 ```
 
-Der er intet test-framework i repoet endnu ([`docs/kodefase-beslutninger.md`](docs/kodefase-beslutninger.md) §0); automatiske regressionstests er første v1-opgave ([#19](https://github.com/benneknudsen/gaffel/issues/19)) og er ikke påstået udført her.
+Automatiske regressionstests kører med Vitest — se afsnittet Tests nedenfor.
+
+## Tests
+
+```bash
+npm test                                # hele suiten, ikke-interaktivt (Vitest, Node-miljø)
+npx vitest run test/shopping.test.ts    # én fil ad gangen
+```
+
+Suiterne dækker den eksisterende domænelogik med syntetiske fixtures: bonafstemning og kurvgrupper i `lib/gaffel-shopping.ts` (`test/shopping.test.ts`) og ren uge-/state-logik i `lib/gaffel-state.ts` (`test/state.test.ts`). CI kører `npm test` mellem typecheck og build. UI/E2E er et særskilt issue.
 
 ## Sådan er repoet skruet sammen
 

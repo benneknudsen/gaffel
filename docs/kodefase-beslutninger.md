@@ -182,7 +182,7 @@ Pr. wrapper, manuelt, før den regnes som færdig:
 7. `aria-pressed`/`aria-selected` kan ikke stå på to elementer samtidig i single-mode.
 8. Reduced motion: ingen bevægelse, stadig funktionel.
 
-Plus screenshot-baseline pr. skærm. Det er gate'en — ikke et testframework.
+Plus screenshot-baseline pr. skærm. Det er gate'en — ikke et testframework. I v1 kører Vitest (Node-miljø) som automatisk regressionstest ved siden af gate'en (#19).
 
 ### 1.10 Bevis i repoet
 
