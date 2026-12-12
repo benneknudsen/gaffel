@@ -29,6 +29,20 @@ export { round2 };
 
 export type WeekStatus = 'new' | 'draft' | 'locked';
 
+/* A shopper-added basket line (the prototype's custom items). */
+export interface ShopExtra {
+  id: string;
+  name: string;
+  qty: string;
+  dept: string;
+  at?: string;
+  use: number[];
+  tag: string;
+  custom: true;
+  lidl?: number;
+  rema?: number;
+}
+
 export interface WeekState {
   week: number;
   weekStatus: WeekStatus;
@@ -41,7 +55,7 @@ export interface WeekState {
   lock: Record<number, string>;
   kept: Record<number, boolean>;
   checked: string[];
-  extra: Array<{ name?: string }>;
+  extra: ShopExtra[];
   news: string;
 }
 
