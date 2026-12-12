@@ -1154,4 +1154,11 @@ body.is-cook main { padding-bottom: 0; }
 [data-slot="dialog-backdrop"] { background: color-mix(in srgb, var(--ink) 55%, transparent); }
 .dlg [data-slot="dialog-close"] { border: 0; background: transparent; }
 .dlg [data-slot="dialog-close"].btn--line { box-shadow: inset 0 0 0 1px currentColor; }
+
+/* ugestart steps under reduced motion: no running transitions on the island
+   (measured: the .step frame transition otherwise runs after a step change) */
+@media (prefers-reduced-motion: reduce) {
+  .steps--week .step { transition: none; }
+  .steps--week .step__body, .steps--week .step__body * { transition-duration: 0s !important; }
+}
 }
