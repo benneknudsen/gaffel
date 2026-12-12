@@ -2,7 +2,7 @@
 
 Dansk madplan-, tilbuds- og indkøbsapp til én husstand. Fire aftener om ugen, madplanen lagt ud fra ugens tilbudsaviser, indkøbsliste med "har hjemme"-lager, og kvitteringsafstemning hvor `Varer − Rabatter = SUM` skal stemme på øre.
 
-**Status: kodewelle 1 er i gang.** Stilladset ([#2](https://github.com/benneknudsen/gaffel/issues/2)) og CI ([#9](https://github.com/benneknudsen/gaffel/issues/9)) er merget; de fem skærme bygges i rækkefølgen i [`docs/issues/00-RAEKKEFOELGE.md`](docs/issues/00-RAEKKEFOELGE.md). Det næste er ugeoverblikket ([#3](https://github.com/benneknudsen/gaffel/issues/3)).
+**Status: første kodewelle er afsluttet (12. december 2026).** Stilladset ([#2](https://github.com/benneknudsen/gaffel/issues/2)), CI ([#9](https://github.com/benneknudsen/gaffel/issues/9)) og de fem UI-issues ([#3](https://github.com/benneknudsen/gaffel/issues/3)–[#7](https://github.com/benneknudsen/gaffel/issues/7)) er merget. Skærmene kører på prototypens demodata: priser, avislæsning og eksempel-bonen er simulerede, ugestaten ligger i `localStorage`, og der er endnu ingen database, PWA eller AI. Det er derfor ikke v1. Afgrænsningen og rækkefølgen for v1 står i [`docs/v1-afgraensning.md`](docs/v1-afgraensning.md) og [`docs/issues/00-RAEKKEFOELGE.md`](docs/issues/00-RAEKKEFOELGE.md).
 
 ## Kom i gang
 
@@ -17,7 +17,7 @@ Porten, som også kører i CI på hver PR:
 npx tsc --noEmit && npm run build
 ```
 
-E2E kommer først når flows er stabile ([`docs/kodefase-beslutninger.md`](docs/kodefase-beslutninger.md) §0); der er intet test-framework i denne welle.
+Der er intet test-framework i repoet endnu ([`docs/kodefase-beslutninger.md`](docs/kodefase-beslutninger.md) §0); automatiske regressionstests er første v1-opgave ([#19](https://github.com/benneknudsen/gaffel/issues/19)) og er ikke påstået udført her.
 
 ## Sådan er repoet skruet sammen
 
@@ -28,10 +28,11 @@ E2E kommer først når flows er stabile ([`docs/kodefase-beslutninger.md`](docs/
 | `design/reference/` | Den frosne prototype (8 sider, CSS, JS) — den visuelle sandhed | **Nej.** Opdateres med `./scripts/sync-design.sh` efter en godkendt designrunde |
 | `docs/HANDOFF.md` | Kontrakten: ruter, stack, invarianter med målte tal, gates | Ja |
 | `docs/kodefase-beslutninger.md` | Beslutningsloggen med begrundelser (§§0–1.17) | Ja |
-| `docs/issues/` | Welle 1: skabelon, læseplan, rækkefølge og det enkelte issue | Ja |
+| `docs/issues/` | Kodewelle 1 (afsluttet): skabelon, læseplan, rækkefølge og de enkelte issues | Ja |
+| `docs/v1-afgraensning.md` | v1-beslutningerne og den faktiske issue-afhængighedsgraf | Ja |
 | `.github/workflows/ci.yml` | `tsc` + `build` på hver PR og på `main` | Ja |
 
-Stacken er låst i [`docs/HANDOFF.md`](docs/HANDOFF.md) §2: Next.js 16.4.6, React 19.3.1, TypeScript strict, `@ui-sdk/*` pinnet 0.1.0-beta.17, Lenis 1.1.14, håndskrevet CSS — **ingen Tailwind**. Data (Drizzle/SQLite), PWA (Serwist) og AI SDK er v2-arbejde og er ikke i repoet endnu.
+Stacken er låst som mål i [`docs/HANDOFF.md`](docs/HANDOFF.md) §2: Next.js 16.4.6, React 19.3.1, TypeScript strict, `@ui-sdk/*` pinnet 0.1.0-beta.17, Lenis 1.1.14, håndskrevet CSS — **ingen Tailwind**. Kun Next, React, ui-sdk og Lenis er installeret i dag. Data (Drizzle/SQLite), PWA (Serwist) og AI SDK er v1-arbejde ([#21](https://github.com/benneknudsen/gaffel/issues/21)–[#22](https://github.com/benneknudsen/gaffel/issues/22), [#32](https://github.com/benneknudsen/gaffel/issues/32), [#29](https://github.com/benneknudsen/gaffel/issues/29)–[#31](https://github.com/benneknudsen/gaffel/issues/31)) og er ikke i repoet endnu.
 
 ## Arbejdsgangen
 
