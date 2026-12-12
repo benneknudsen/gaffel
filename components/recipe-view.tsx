@@ -1,7 +1,8 @@
 // Recipe reading view (/opskrift/[id]): the client island that owns the
 // recipe's local state and the render logic ported from
-// design/reference/opskrift.html lines 55-378 (cook mode is issue #04 and is
-// deliberately absent; "Start madlavning" only carries ?kok=1 in the URL).
+// design/reference/opskrift.html lines 55-378. Cook mode (?kok=1, issue #04)
+// renders CookView after hydration, once the persisted setup/week and the
+// allergen-filtered draft are loaded.
 // The five states (idle/generating/ready/failed/noai) render the prototype's
 // markup verbatim, including the ghost skeleton that keeps ready's height.
 // Swap-adjusted totals are owned by paintPrice, exactly as in the prototype:
@@ -48,6 +49,7 @@ import {
   type RecipeDraft,
 } from '@/lib/gaffel-recipe';
 import { IngredientSwapDialog } from '@/components/ui/ingredient-swap';
+import { CookView } from '@/components/cook-view';
 
 type RecipeViewState = 'idle' | 'generating' | 'ready' | 'failed' | 'noai';
 
@@ -332,6 +334,7 @@ export function RecipeView({
   initialState,
   initialSetup,
   initialWrittenAt,
+  cookMode,
 }: {
   routeId: string;
   dayParam: string;
@@ -341,6 +344,7 @@ export function RecipeView({
   initialState: WeekState;
   initialSetup: Setup;
   initialWrittenAt: string;
+  cookMode: boolean;
 }) {
   const [weekState, setWeekState] = useState<WeekState>(initialState);
   const [setup, setSetup] = useState<Setup>(initialSetup);
@@ -351,6 +355,7 @@ export function RecipeView({
   const [writtenAt, setWrittenAt] = useState<Date>(() => new Date(initialWrittenAt));
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [swapTarget, setSwapTarget] = useState<{ index: number; ing: DraftIngredient } | null>(null);
+  const [hydrated, setHydrated] = useState(false);
   const [viewState, setViewState] = useState<RecipeViewState>(() => {
     const seedRec = recFor(dish, routeId, initialState, []);
     return resolveStateFor(
@@ -423,6 +428,7 @@ export function RecipeView({
       const loadedRec = recFor(dish, routeId, loadedWeek, loadedOwn);
       setViewState(resolveStateFor(forcedState, loadedSetup, draftFor(loadedRec, loadedSetup, loadedOwn)));
     }
+    setHydrated(true);
     // Mount only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -556,6 +562,10 @@ export function RecipeView({
     routeId +
     '?' +
     (dish ? 'dag=' + dish.key + '&kok=1' : dayParam ? 'dag=' + dayParam + '&kok=1' : 'kok=1');
+  /* The prototype's viewUrl(): same path, dag preserved when a dish is
+     found, kok removed. */
+  const viewUrl =
+    '/opskrift/' + routeId + (dish ? '?dag=' + dish.key : dayParam ? '?dag=' + dayParam : '');
 
   function showsTimes(): boolean {
     if (!(viewState === 'ready' || viewState === 'generating')) return false;
@@ -948,6 +958,17 @@ export function RecipeView({
         }}
         onApply={applySwap}
       />
+      {cookMode && hydrated && rec && draft && draft.steps.length > 0 ? (
+        <CookView
+          rec={rec}
+          draft={draft}
+          kidName={kidName}
+          minutes={rec.minutes}
+          provenance={provText}
+          viewUrl={viewUrl}
+          weekState={weekState}
+        />
+      ) : null}
       <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
           <p key={t.id} className={'toast' + (t.out ? ' is-out' : '')}>

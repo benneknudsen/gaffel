@@ -4,7 +4,7 @@
 // ?dag= picks the week slot (findDish semantics: key, short day name or full
 // day name) and the day's picked recipe wins over [id]; without a matching
 // day the recipe at [id] is shown directly. ?state= forces a demo state and
-// ?kok=1 is recognised URL state only (cook mode is issue #04).
+// ?kok=1 opens cook mode (issue #04) as URL state.
 
 import type { Metadata } from 'next';
 import { RecipeView } from '@/components/recipe-view';
@@ -47,6 +47,7 @@ export default async function Page({ params, searchParams }: PageProps) {
   const sp = (await searchParams) || {};
   const dayParam = paramValue(sp.dag).trim().toLowerCase();
   const forcedState = paramValue(sp.state).trim().toLowerCase();
+  const cookMode = paramValue(sp.kok).trim() === '1';
 
   const setup = setup0();
   const initialState = seedWeek(45, setup);
@@ -66,6 +67,7 @@ export default async function Page({ params, searchParams }: PageProps) {
         initialState={initialState}
         initialSetup={setup}
         initialWrittenAt={new Date().toISOString()}
+        cookMode={cookMode}
       />
     </main>
   );
