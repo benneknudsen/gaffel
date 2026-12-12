@@ -11,12 +11,15 @@
   "dependencies": {
     "@ui-sdk/core": "0.1.0-beta.17",
     "@ui-sdk/react": "0.1.0-beta.17",
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
     "lenis": "1.1.14",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
