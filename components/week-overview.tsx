@@ -45,7 +45,6 @@ import {
   quickStart as quickStartWeek,
   recipeById,
   save,
-  saveOf,
   saving,
   savingLabel,
   savingNote,
@@ -59,6 +58,7 @@ import {
   type Setup,
   type WeekState,
 } from '@/lib/gaffel-state';
+import { savingLabel as demoSavingLabel } from '@/lib/gaffel-weekflow';
 import { DishArt, EmptyPlateSvg } from '@/components/gaffel-art';
 import { StoreSeg } from '@/components/ui/store-seg';
 import { RecipeFormDialog } from '@/components/ui/recipe-form';
@@ -523,6 +523,7 @@ export function WeekOverview({ initialState, initialSetup }: { initialState: Wee
           {alts.map((a) => {
             const tone = a.delta > 0 ? 'ochre' : a.delta < 0 ? 'sage' : '';
             const word = a.delta > 0 ? 'dyrere' : a.delta < 0 ? 'billigere' : 'samme pris';
+            const altSaving = demoSavingLabel(state, a.recipe);
             return (
               <button key={a.recipe.id} type="button" className="alt" data-act="pick" data-id={d.id} data-recipe={a.recipe.id} onClick={() => handlePick(d, a.recipe.id)}>
                 <span className="alt__name">{a.recipe.name}</span>
@@ -530,9 +531,9 @@ export function WeekOverview({ initialState, initialSetup }: { initialState: Wee
                   <span className="label muted">
                     {CATS[a.recipe.cat]} · {a.recipe.minutes} min
                   </span>
-                  {saveOf(state, a.recipe) ? (
+                  {altSaving ? (
                     <span className="chip" data-tone="ochre">
-                      Avistilbud
+                      {altSaving}
                     </span>
                   ) : null}
                   <span className="chip" data-tone={tone}>
@@ -555,6 +556,7 @@ export function WeekOverview({ initialState, initialSetup }: { initialState: Wee
       actions = <p className="label muted">Nuværende pris</p>;
     } else {
       const dishHref = rec ? '/opskrift/' + rec.id + '?dag=' + d.key : '#retter';
+      const recSaving = demoSavingLabel(state, rec);
       body = (
         <>
           <h3 className="dish__name">{name}</h3>
@@ -565,11 +567,11 @@ export function WeekOverview({ initialState, initialSetup }: { initialState: Wee
           {rec && state.recipe[d.key] ? (
             <p className="mononote">
               {CATS[rec.cat]} · {rec.minutes} min · {PROTEINS[rec.protein]}
-              {saveOf(state, rec) ? (
+              {recSaving ? (
                 <>
                   {' · '}
                   <span className="chip" data-tone="ochre">
-                    Avistilbud
+                    {recSaving}
                   </span>
                 </>
               ) : null}

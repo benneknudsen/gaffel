@@ -5,8 +5,8 @@
 // (#25) come from the household's own entries/imports, never from a fetched
 // flyer, and demo matches below are never presented as real offers.
 
-import { FLYERS, WEEKS, WEEK_NOS } from './gaffel-data';
-import { fmt, isNew, total, type Balance, type PlanMode, type WeekState } from './gaffel-state';
+import { FLYERS, WEEKS, WEEK_NOS, type Recipe } from './gaffel-data';
+import { fmt, isNew, saveOf, total, type Balance, type PlanMode, type WeekState } from './gaffel-state';
 import {
   isoWeekAndYear,
   isoWeekRange,
@@ -40,6 +40,19 @@ export function flyerStatus(
    offers — real offers are the household's own validated entries/imports.
    Kept exported so the demo marking stays visible and testable (#20). */
 export const MATCH: Record<string, number> = { lidl: 7, rema: 4 };
+
+/* Shown savings text for a recipe whose amount comes from the prototype's
+   demo flyer matching (offerMatches), never from the household's own
+   Offer.itemKey — that real matching belongs to #26. The amount is
+   therefore marked as an example everywhere it is shown (#48): null when
+   there is nothing to save, otherwise "Eksempel · spar … kr". */
+export function savingLabel(
+  state: WeekState,
+  r: Recipe | null | undefined,
+): string | null {
+  const save = saveOf(state, r);
+  return save === 0 ? null : 'Eksempel · spar ' + fmt(save) + ' kr';
+}
 
 /* Provenance gate for model processing (#25). Importing or entering an offer
    does not by itself grant model use: the `provenance` field on the offer is

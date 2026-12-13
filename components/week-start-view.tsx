@@ -49,7 +49,6 @@ import {
   priceOf,
   recipeById,
   save,
-  saveOf,
   saving,
   startWeek,
   total,
@@ -65,6 +64,7 @@ import {
   genToastFor,
   offersInWeekRange,
   plannedWeekRange,
+  savingLabel,
   selForWeek,
   sigFor,
   summariesFor,
@@ -331,6 +331,7 @@ export function WeekStartView({
   seed,
   offers = [],
   householdId = null,
+  householdCount = 0,
 }: {
   seedSetup: Setup;
   seed46: WeekState;
@@ -341,8 +342,16 @@ export function WeekStartView({
      ?husstand=<id> so the offers page stays on the same household when
      several exist. Null (no household) links to plain /tilbud. */
   householdId?: string | null;
+  /* Total households in the database (#48): with more than one, browser
+     storage is always namespaced under householdId (reads and writes);
+     with at most one, the legacy keys are used exactly as before. */
+  householdCount?: number;
 }) {
   const router = useRouter();
+  /* Browser-storage scope (#48): with more than one household the id is
+     always passed, so storage is namespaced for reads and writes alike
+     and legacy data is never read; otherwise legacy keys are used. */
+  const scopeId = householdCount > 1 ? householdId : null;
   /* Demo flyers in the seed are dropped immediately: the week state only
      ever carries the server-read offers (same source as step 03), measured
      against the planned week (#25 round 3, fund 1) — never today. */
@@ -420,7 +429,7 @@ export function WeekStartView({
        the server-read validated list. */
     const clean = withRealOffers(next, offers, plannedWeekRange(next.week));
     setWeekState(clean);
-    save(clean);
+    save(clean, scopeId);
   }
 
   function stopRead() {
@@ -432,13 +441,14 @@ export function WeekStartView({
      first unstarted week (prototype lines 151-155), persisted with save(). */
   useEffect(() => {
     setSetup(seedSetup);
-    setOwn(ownRecipes());
+    setOwn(ownRecipes(scopeId));
     setZip(seedSetup.zip || '');
-    const active = loadActiveWeek(seedSetup);
-    let target = active;
+    let target = initial;
     let handedOver = false;
+    const active = loadActiveWeek(seedSetup, scopeId);
+    target = active;
     if (active.weekStatus !== 'new') {
-      const open = WEEK_NOS.map((n) => load(n, seedSetup)).find((w) => w.weekStatus === 'new');
+      const open = WEEK_NOS.map((n) => load(n, seedSetup, scopeId)).find((w) => w.weekStatus === 'new');
       if (open) {
         target = open;
         handedOver = true;
@@ -447,7 +457,7 @@ export function WeekStartView({
     /* Persisted states may still carry demo flyers — rebuild their offers
        from the server-read list before anything reads them. */
     target = withRealOffers(target, offers, plannedWeekRange(target.week));
-    if (handedOver) save(target);
+    if (handedOver) save(target, scopeId);
     setWeekState(target);
     setDays(target.days.slice());
     setSel(selForWeek(target));
@@ -579,8 +589,8 @@ export function WeekStartView({
     const idx = weekIdx + delta;
     if (idx < 0 || idx >= WEEK_NOS.length) return;
     const n = WEEK_NOS[idx];
-    const loaded = withRealOffers(load(n, setup), offers, plannedWeekRange(n));
-    save(loaded);
+    const loaded = withRealOffers(load(n, setup, scopeId), offers, plannedWeekRange(n));
+    save(loaded, scopeId);
     stopRead();
     setReadSig('');
     setSwapping(null);
@@ -760,6 +770,7 @@ export function WeekStartView({
           {alts.map((a) => {
             const tone = a.delta > 0 ? 'ochre' : a.delta < 0 ? 'sage' : '';
             const word = a.delta > 0 ? 'dyrere' : a.delta < 0 ? 'billigere' : 'samme pris';
+            const altSaving = savingLabel(weekState, a.recipe);
             return (
               <button
                 key={a.recipe.id}
@@ -775,9 +786,9 @@ export function WeekStartView({
                   <span className="label muted">
                     {CATS[a.recipe.cat]} · {a.recipe.minutes} min
                   </span>
-                  {saveOf(weekState, a.recipe) ? (
+                  {altSaving ? (
                     <span className="chip" data-tone="ochre">
-                      Avistilbud
+                      {altSaving}
                     </span>
                   ) : null}
                   <span className="chip" data-tone={tone || undefined}>
@@ -800,6 +811,7 @@ export function WeekStartView({
     } else {
       const name = dayName(weekState, d, own);
       const openable = !!rec && !isNew(weekState);
+      const recSaving = savingLabel(weekState, rec);
       main = (
         <>
           {openable && rec ? (
@@ -819,7 +831,7 @@ export function WeekStartView({
           </p>
           <p className="mononote">
             {(rec ? CATS[rec.cat] || '' : '') + ' · ' + (rec ? rec.minutes : '') + ' min'}
-            {rec && saveOf(weekState, rec) ? ' · Avistilbud spar ' + fmt(saveOf(weekState, rec)) + ' kr' : ''}
+            {recSaving ? ' · ' + recSaving : ''}
           </p>
           {who ? (
             <span className="chip" data-tone="sage">
@@ -1282,6 +1294,7 @@ export function WeekStartView({
       </p>
 
       <RecipeFormDialog
+        householdId={scopeId}
         open={dialogDay !== null}
         dayLabel={dialogDayInfo ? dialogDayInfo[1] : undefined}
         finalFocus={dialogDishRef.current !== null ? '[data-act="swap"][data-id="' + dialogDishRef.current + '"]' : undefined}

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { CHECKED0, DISHES } from '../lib/gaffel-data';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHECKED0, DISHES, type Recipe } from '../lib/gaffel-data';
 import {
   altsFor,
   balanceOf,
@@ -120,6 +120,135 @@ describe('recipe alternatives', () => {
     const result = setDayRecipe(s, d, alt.recipe.id);
     expect(result.ok).toBe(false);
     expect(result.lockedBy).toBe('Nanna');
+  });
+});
+
+/* Household-scoped browser storage (#48 round 4, criteria 1-4): always
+   namespaced with a household id, legacy keys only without one, and no
+   owner marker. A fresh module instance per test (vi.resetModules) so
+   the in-memory fallback starts empty, plus a Map-backed fake
+   localStorage the assertions can inspect. */
+describe('household-scoped browser storage (#48)', () => {
+  let backing: Map<string, string>;
+  let mod: typeof import('../lib/gaffel-state');
+
+  beforeEach(async () => {
+    vi.resetModules();
+    backing = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        get length() {
+          return backing.size;
+        },
+        key: (i: number) => [...backing.keys()][i] ?? null,
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          backing.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          backing.delete(k);
+        },
+      },
+    };
+    mod = await import('../lib/gaffel-state');
+  });
+
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+  });
+
+  it('criterion 1: save with a household id writes only namespaced keys, with no marker; the other household sees a fresh week', () => {
+    const setup = mod.setup0();
+    const saved = {
+      ...mod.seedWeek(45, setup),
+      days: ['ons', 'tor'],
+      lock: { 3: 'dig' },
+      checked: ['kartofler'],
+    };
+    mod.save(saved, 'A');
+    expect(backing.get('gaffel-A-uge-45-v1')).toBe(JSON.stringify(saved));
+    expect(JSON.parse(backing.get('gaffel-A-aktiv-uge')!)).toBe(45);
+    expect(backing.has('gaffel-uge-45-v1')).toBe(false);
+    expect(backing.has('gaffel-aktiv-uge')).toBe(false);
+    expect(backing.has('gaffel-husstand-ejer')).toBe(false);
+
+    expect(mod.loadActiveWeek(setup, 'A')).toEqual(saved);
+    const forB = mod.loadActiveWeek(setup, 'B');
+    expect(forB).toEqual(mod.seedWeek(45, setup));
+    expect(forB.days).toEqual(['man', 'tir', 'tor', 'fre']);
+    expect(forB.lock).toEqual({ 1: 'Nanna', 2: 'Nanna' });
+    expect(forB.checked).toEqual(CHECKED0);
+    expect(forB).not.toEqual(saved);
+  });
+
+  it("criterion 2: pre-#48 legacy data is never read by a namespaced household, in any order", () => {
+    const setup = mod.setup0();
+    const legacy = {
+      ...mod.seedWeek(45, setup),
+      days: ['ons', 'tor'],
+      lock: { 3: 'dig' },
+      checked: ['kartofler'],
+    };
+    backing.set('gaffel-uge-45-v1', JSON.stringify(legacy));
+    backing.set('gaffel-aktiv-uge', JSON.stringify(45));
+    const legacyBefore = backing.get('gaffel-uge-45-v1');
+
+    /* Before household B saves anything, its active week is the fresh
+       seed week 45 — not the legacy record or the legacy pointer. */
+    expect(mod.loadActiveWeek(setup, 'B')).toEqual(mod.seedWeek(45, setup));
+
+    const week46 = { ...mod.seedWeek(46, setup), days: ['tir'] };
+    mod.save(week46, 'B');
+
+    /* After B's first save, B still cannot read the legacy week 45, and
+       its active week is the week it saved. */
+    expect(mod.load(45, setup, 'B')).toEqual(mod.seedWeek(45, setup));
+    expect(mod.loadActiveWeek(setup, 'B')).toEqual(week46);
+    expect(backing.get('gaffel-uge-45-v1')).toBe(legacyBefore);
+    expect(JSON.parse(backing.get('gaffel-aktiv-uge')!)).toBe(45);
+    expect(backing.get('gaffel-B-uge-46-v1')).toBe(JSON.stringify(week46));
+    expect(JSON.parse(backing.get('gaffel-B-aktiv-uge')!)).toBe(46);
+    expect(backing.has('gaffel-husstand-ejer')).toBe(false);
+  });
+
+  it('criterion 3: own recipes are namespaced with a household id; without an id the legacy key is used', () => {
+    const r = { id: 'e-48', name: 'Egen ret 48', custom: true } as unknown as Recipe;
+    const rB = { id: 'e-48-b', name: 'Anden egen ret', custom: true } as unknown as Recipe;
+
+    mod.saveOwn([r], 'A');
+    expect(backing.get('gaffel-A-egne-reter')).toBe(JSON.stringify([r]));
+    expect(backing.has('gaffel-egne-reter')).toBe(false);
+    expect(mod.ownRecipes('B')).toEqual([]);
+    expect(mod.ownRecipes('A')).toEqual([r]);
+    expect(mod.ownRecipes()).toEqual([]);
+    expect(mod.ownRecipes(null)).toEqual([]);
+
+    mod.saveOwn([rB], 'B');
+    expect(backing.get('gaffel-B-egne-reter')).toBe(JSON.stringify([rB]));
+    expect(mod.ownRecipes('B')).toEqual([rB]);
+    expect(mod.ownRecipes('A')).toEqual([r]);
+    expect(mod.ownRecipes()).toEqual([]);
+  });
+
+  it('criterion 4: without a household id, save and saveOwn use the legacy keys exactly as before', () => {
+    const setup = mod.setup0();
+    const saved = {
+      ...mod.seedWeek(45, setup),
+      days: ['ons'],
+      lock: { 2: 'dig' },
+    };
+    mod.save(saved, null);
+    expect(backing.get('gaffel-uge-45-v1')).toBe(JSON.stringify(saved));
+    expect(JSON.parse(backing.get('gaffel-aktiv-uge')!)).toBe(45);
+    expect(mod.loadActiveWeek(setup, null)).toEqual(saved);
+    expect(mod.loadActiveWeek(setup)).toEqual(saved);
+
+    const r = { id: 'e-48-legacy', name: 'Egen ret legacy', custom: true } as unknown as Recipe;
+    mod.saveOwn([r]);
+    expect(backing.get('gaffel-egne-reter')).toBe(JSON.stringify([r]));
+    expect(mod.ownRecipes()).toEqual([r]);
+    expect(mod.ownRecipes(null)).toEqual([r]);
+    expect(backing.has('gaffel-husstand-ejer')).toBe(false);
   });
 });
 
