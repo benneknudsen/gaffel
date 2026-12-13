@@ -1,0 +1,108 @@
+// Offer model (issue #25): a price the household itself entered or imported,
+// with documented origin. gaffel never fetches a flyer — every offer here
+// comes from manual entry ("manual" / "user-entered") or from a JSON file the
+// household's own tool produced ("json" / "user-imported"). Dates are
+// YYYY-MM-DD strings so validity can be compared lexicographically;
+// importedAt is a full ISO timestamp. priceOre is øre (1295 = 12,95 kr) or
+// null when the price is unknown — such offers are never presented as current.
+
+export const OFFER_STORES = ['lidl', 'rema', 'netto'] as const;
+
+export type OfferStore = (typeof OFFER_STORES)[number];
+
+export const OFFER_STORE_LABELS: Record<OfferStore, string> = {
+  lidl: 'Lidl',
+  rema: 'REMA 1000',
+  netto: 'Netto',
+};
+
+export type OfferSource = 'manual' | 'json';
+
+/* Provenance is the field that gates model processing (see
+   provenanceBlocksModel in lib/gaffel-weekflow.ts): only "user-entered" and
+   "user-imported" are expressly approved. The `source` field alone is not a
+   licence — an offer with source "json" but unknown provenance is blocked. */
+export type OfferProvenance = 'user-entered' | 'user-imported';
+
+export interface Offer {
+  store: OfferStore;
+  itemKey: string;
+  label: string;
+  /** Price in øre, or null when unknown. Never shown as a current price then. */
+  priceOre: number | null;
+  /** First valid day, YYYY-MM-DD (inclusive). */
+  validFrom: string;
+  /** Last valid day, YYYY-MM-DD (inclusive). */
+  validTo: string;
+  /** When the offer entered gaffel (ISO timestamp), set by the server. */
+  importedAt: string;
+  source: OfferSource;
+  sourceId: string;
+  provenance: OfferProvenance;
+}
+
+export type OfferStatus = 'current' | 'expired' | 'unknown-price';
+
+export function isOfferStore(value: unknown): value is OfferStore {
+  return typeof value === 'string' && (OFFER_STORES as readonly string[]).includes(value);
+}
+
+/* Identity used for idempotent merging: same store + item + validity period
+   is the same offer, even when the price was corrected. Different periods
+   or items stay separate offers. */
+export function offerIdentity(
+  offer: Pick<Offer, 'store' | 'itemKey' | 'validFrom' | 'validTo'>,
+): string {
+  return [offer.store, offer.itemKey, offer.validFrom, offer.validTo].join('|');
+}
+
+function isoDay(now: Date | string): string {
+  const date = typeof now === 'string' ? new Date(now) : now;
+  return date.toISOString().slice(0, 10);
+}
+
+/* An offer is only usable as a current price when it has a price and today
+   falls inside its validity window. A missing/non-finite price is
+   "unknown-price"; a price outside the window is reported "expired" (which
+   in v1 also covers not-yet-valid offers — there is no upcoming state), so
+   expired or unknown prices never appear as current. */
+export function statusOf(
+  offer: Pick<Offer, 'priceOre' | 'validFrom' | 'validTo'>,
+  now: Date | string,
+): OfferStatus {
+  if (typeof offer.priceOre !== 'number' || !Number.isFinite(offer.priceOre)) {
+    return 'unknown-price';
+  }
+  const today = isoDay(now);
+  if (today < offer.validFrom || today > offer.validTo) return 'expired';
+  return 'current';
+}
+
+export function isCurrent(
+  offer: Pick<Offer, 'priceOre' | 'validFrom' | 'validTo'>,
+  now: Date | string,
+): boolean {
+  return statusOf(offer, now) === 'current';
+}
+
+export interface OfferSummary {
+  current: Offer[];
+  expired: Offer[];
+  unknownPrice: Offer[];
+}
+
+/* Split offers by status for display: only `current` may be shown as an
+   actual offer; the other two groups are explicitly not current. */
+export function summarizeOffers(
+  offers: readonly Offer[],
+  now: Date | string = new Date(),
+): OfferSummary {
+  const summary: OfferSummary = { current: [], expired: [], unknownPrice: [] };
+  for (const offer of offers) {
+    const status = statusOf(offer, now);
+    if (status === 'current') summary.current.push(offer);
+    else if (status === 'expired') summary.expired.push(offer);
+    else summary.unknownPrice.push(offer);
+  }
+  return summary;
+}

@@ -1,9 +1,12 @@
 // Week-start flow helpers ported from design/reference/ugestart.html's inline
 // script (lines 141-448) on top of the prototype's gaffel.js. Pure functions
 // return data/texts; the client island draws and owns all DOM and timers.
-// The simulated flyer reading is marked as demo in the UI (#20).
+// The simulated flyer reading is marked as demo in the UI (#20); real offers
+// (#25) come from the household's own entries/imports, never from a fetched
+// flyer, and demo matches below are never presented as real offers.
 
 import { fmt, isNew, total, type Balance, type PlanMode, type WeekState } from './gaffel-state';
+import type { Offer } from './tilbud/model';
 
 export interface FlyerStatusView {
   bold: string | null;
@@ -25,8 +28,23 @@ export function flyerStatus(
   return { bold: null, rest: 'ingen avis denne uge' };
 }
 
-/* Demo matches (simulated) per live shop: offers that fit the household (7 + 4 = 11). */
+/* Demo matches (simulated) per live shop: offers that fit the household (7 + 4 = 11).
+   Explicitly demo only (#25): week start no longer uses these numbers as real
+   offers — real offers are the household's own validated entries/imports.
+   Kept exported so the demo marking stays visible and testable (#20). */
 export const MATCH: Record<string, number> = { lidl: 7, rema: 4 };
+
+/* Provenance gate for model processing (#25). Importing or entering an offer
+   does not by itself grant model use: the `provenance` field on the offer is
+   the enforcing field, and only an explicit "user-entered" or
+   "user-imported" passes. Everything else — unknown or unapproved
+   third-party provenance, a missing field, or no offer at all — is blocked.
+   The `source` field ("manual"/"json") alone never overrides this: a
+   "json" offer with unknown provenance stays blocked. There is no AI in the
+   v1 loop; this function documents and enforces the boundary. */
+export function provenanceBlocksModel(offer: Pick<Offer, 'provenance'> | { provenance?: unknown } | null | undefined): boolean {
+  return offer?.provenance !== 'user-entered' && offer?.provenance !== 'user-imported';
+}
 
 /* The read signature: re-entering step 03 only re-reads when week or shops changed. */
 export function sigFor(week: number, sel: string[]): string {
@@ -70,7 +88,7 @@ export function dayNoteVisible(days: string[]): boolean {
 }
 
 export function genToastFor(mode: PlanMode, planStats: { offers: number; total: number }): string {
-  const head = mode === 'overrask' ? 'Ny uge' : mode === 'avis' ? 'Ud fra avisen' : 'Forslag klar';
+  const head = mode === 'overrask' ? 'Ny uge' : mode === 'avis' ? 'Ud fra tilbud' : 'Forslag klar';
   return head + ' · ' + planStats.offers + ' tilbudsmatcher · ' + fmt(planStats.total) + ' kr';
 }
 
@@ -120,12 +138,14 @@ export function validateStep(step: number, ctx: WeekflowCtx): ValidationResult {
     };
   }
   if (step === 1) {
+    /* Planning without offers is allowed (#25): no live shop is required to
+       continue — the household may simply have no current offers. Only the
+       postal code is still required. */
     const zipError = validateZip(ctx.zip);
-    const shopError = ctx.liveCount === 0;
     return {
-      ok: !zipError && !shopError,
+      ok: !zipError,
       dayError: false,
-      shopError,
+      shopError: false,
       zipError,
       focus: zipError ? 'zip' : null,
     };
