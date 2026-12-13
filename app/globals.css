@@ -1171,4 +1171,17 @@ body.is-cook main { padding-bottom: 0; }
 .import__errors li { list-style: none; }
 .import code { font-family: var(--mono); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .import__actions { display: flex; flex-wrap: wrap; gap: var(--s3); }
+
+/* ───────── Tilbud: indtast og importér (#25) ───────── */
+.tilbud { display: grid; gap: var(--s5); max-width: 820px; padding-bottom: var(--s9); }
+.tilbud__list { display: grid; margin: 0; }
+.tilbud__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); min-height: 64px; padding: var(--s3) 0; border-top: 1px solid var(--line); list-style: none; }
+.tilbud__name { font-weight: 500; }
+.tilbud__price { font: 400 17px/1 var(--mono); white-space: nowrap; margin-inline-start: auto; }
+.tilbud form { display: grid; gap: var(--s4); }
+.tilbud .tfield select, .tilbud .tfield textarea { min-height: 52px; padding: 0 16px; background: var(--chalk); border: 0; border-radius: var(--r-small); font-size: 17px; width: 100%; }
+.tilbud .tfield textarea { padding: 10px 12px; resize: vertical; font-family: var(--mono); font-size: var(--fs-small); }
+.tilbud .tfield select[aria-invalid="true"], .tilbud .tfield textarea[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--clay); }
+.tilbud__errors { display: grid; gap: var(--s2); margin: 0; }
+.tilbud__errors li { list-style: none; overflow-wrap: anywhere; }
 }

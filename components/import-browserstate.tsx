@@ -55,8 +55,12 @@ export function ImportBrowserState({ households }: { households: ImportHousehold
 
   const preview = useMemo(() => (snapshot ? previewSnapshot(snapshot) : null), [snapshot]);
 
+  /* Offers count too (#25 round 6, fund 3; round 7, fund 2): without a scope
+     here, wouldImport is total + offers, driving both button and text below
+     — offers alone must never read "ingen kendte poster" beside the button. */
+  const importableCount = preview?.wouldImport ?? 0;
   const canImport =
-    !busy && snapshot != null && householdId !== '' && (preview?.counts.total ?? 0) > 0;
+    !busy && snapshot != null && householdId !== '' && importableCount > 0;
 
   async function handleImport() {
     if (!snapshot || !householdId || busy) return;
@@ -130,6 +134,7 @@ export function ImportBrowserState({ households }: { households: ImportHousehold
                 value={String(preview.counts.weekItems)}
               />
               <CountRow label="Egne retter" value={`${preview.counts.ownRecipes} fundet`} />
+              <CountRow label="Tilbud" value={`${preview.counts.offers} fundet`} />
               <CountRow
                 label="Aktiv uge"
                 value={
@@ -140,12 +145,14 @@ export function ImportBrowserState({ households }: { households: ImportHousehold
               />
             </ul>
 
-            {preview.counts.total > 0 ? (
+            {importableCount > 0 ? (
               <p className="muted">
-                {preview.counts.total}{' '}
-                {preview.counts.total === 1 ? 'post kan importeres' : 'poster kan importeres'}.
+                {importableCount}{' '}
+                {importableCount === 1 ? 'post kan importeres' : 'poster kan importeres'}.
                 Importerer du samme data igen, springes de poster over i stedet for at blive
-                dobbelt.
+                dobbelt. Importen kan både erstatte eksisterende tilbud og slette dem,
+                snapshotet markerer som fjernet — med overskrivning gælder det også manuelt
+                indtastede rækker.
               </p>
             ) : (
               <p className="muted">Der er ingen kendte poster at importere i denne browser.</p>
@@ -189,6 +196,17 @@ export function ImportBrowserState({ households }: { households: ImportHousehold
           <p>
             Importeret: {result.imported}. Sprunget over (allerede importeret): {result.skipped}.
           </p>
+          <p>
+            Tilbud importeret: {result.offersImported}. Tilbud fjernet: {result.offersRemoved}.
+            Tilbud sprunget over: {result.offersSkipped}. Tilbud uden match:{' '}
+            {result.offersAbsent}.
+          </p>
+          {result.skippedPreExisting.length > 0 ? (
+            <div>
+              <h3 className="label">Sprunget over, fordi de fandtes før importen</h3>
+              <ImportErrorList errors={result.skippedPreExisting} />
+            </div>
+          ) : null}
           {result.errors.length > 0 ? <ImportErrorList errors={result.errors} /> : null}
           {result.unknownKeys.length > 0 ? (
             <p className="muted">

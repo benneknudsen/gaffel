@@ -42,19 +42,25 @@ afterEach(() => {
 });
 
 describe('migrations', () => {
-  it('applies 0001-init once on an empty database and is idempotent on rerun', () => {
+  it('applies 0001-init, 0002-offers and 0003-offer-tombstones once on an empty database and is idempotent on rerun', () => {
     const first = migrate();
-    expect(first.applied).toHaveLength(1);
-    expect(first.applied[0]).toBe('0001-init');
+    expect(first.applied).toEqual(['0001-init', '0002-offers', '0003-offer-tombstones']);
 
     const second = migrate();
     expect(second.applied).toHaveLength(0);
     expect(second.skipped).toContain('0001-init');
+    expect(second.skipped).toContain('0002-offers');
+    expect(second.skipped).toContain('0003-offer-tombstones');
 
+    /* Three SQL versions plus the offers-backfill marker (#25). */
     const count = getDb()
       .$client.prepare('SELECT COUNT(*) AS n FROM _migrations')
       .get() as { n: number };
-    expect(count.n).toBe(1);
+    expect(count.n).toBe(4);
+    const marker = getDb()
+      .$client.prepare("SELECT version FROM _migrations WHERE version = 'backfill-offers-v1'")
+      .get();
+    expect(marker).toBeTruthy();
     expect(fs.existsSync(dbPath)).toBe(true);
   });
 
@@ -104,7 +110,7 @@ describe('migrations', () => {
     }
   });
 
-  it('has no schema drift: PRAGMA table_info matches Object.keys(schema.<table>) for all five tables', () => {
+  it('has no schema drift: PRAGMA table_info matches Object.keys(schema.<table>) for all seven tables', () => {
     migrate();
     const sqlite = getDb().$client;
     const tables: Array<[string, string[]]> = [
@@ -113,6 +119,8 @@ describe('migrations', () => {
       ['weeks', Object.keys(schema.weeks)],
       ['week_items', Object.keys(schema.weekItems)],
       ['own_recipes', Object.keys(schema.ownRecipes)],
+      ['offers', Object.keys(schema.offers)],
+      ['offers_tombstones', Object.keys(schema.offersTombstones)],
     ];
     for (const [table, schemaColumns] of tables) {
       const rows = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{
@@ -249,6 +257,115 @@ describe('assertOwnership', () => {
 
     const own = { household_id: 'A', name: 'A-række' };
     expect(assertOwnership('A', own)).toBe(own);
+  });
+});
+
+describe('round 9, fund 1: offers.remove persists a tombstone, upsert clears it', () => {
+  it('remove writes offers_tombstones for the identity (household-scoped); a missing id writes none; a manual re-entry clears it', () => {
+    migrate();
+    const a = createHousehold('Tombstone-husstand A');
+    const b = createHousehold('Tombstone-husstand B');
+    const scopeA = withHousehold(a.id);
+    const scopeB = withHousehold(b.id);
+    const offer = {
+      store: 'lidl',
+      item_key: 'kylling',
+      label: 'Hel kylling',
+      price_ore: 3995,
+      valid_from: '2026-12-14',
+      valid_to: '2026-12-20',
+      imported_at: '2026-12-13T09:00:00.000Z',
+      source: 'json',
+      source_id: 'db-tombstone-1',
+      provenance: 'user-imported',
+      raw_json: null,
+    };
+
+    const row = scopeA.offers.upsert({ ...offer });
+    expect(scopeA.offers.listTombstones()).toEqual([]);
+
+    /* A delete that matches nothing persists nothing. */
+    expect(scopeA.offers.remove('findes-ikke')).toBe(false);
+    expect(scopeA.offers.listTombstones()).toEqual([]);
+
+    expect(scopeA.offers.remove(row.id)).toBe(true);
+    expect(scopeA.offers.list()).toEqual([]);
+    const tombstones = scopeA.offers.listTombstones();
+    expect(tombstones).toHaveLength(1);
+    expect(tombstones[0]).toMatchObject({
+      household_id: a.id,
+      store: 'lidl',
+      item_key: 'kylling',
+      valid_from: '2026-12-14',
+      valid_to: '2026-12-20',
+    });
+    expect(tombstones[0].removed_at).toBeTruthy();
+    /* The tombstone is the deleting household's only. */
+    expect(scopeB.offers.listTombstones()).toEqual([]);
+
+    /* An explicit manual re-entry (a direct upsert) clears the tombstone. */
+    scopeA.offers.upsert({ ...offer });
+    expect(scopeA.offers.listTombstones()).toEqual([]);
+    expect(scopeA.offers.list()).toHaveLength(1);
+  });
+});
+
+describe('round 9, fund 4: the dead weeks.offers column cannot be written', () => {
+  it("createWeek({ offers }) stores '{}' and updateWeek strips offers too", () => {
+    migrate();
+    const household = createHousehold('Død-kolonne-husstand');
+    const scope = withHousehold(household.id);
+
+    /* `offers` is not part of NewWeek any more; a runtime caller smuggling
+       it in (cast) must still not land it in the dead column. */
+    const created = scope.weeks.create({
+      year: 2026,
+      week_number: 46,
+      offers: '{"x":1}',
+    } as never);
+    expect(created.offers).toBe('{}');
+    expect(scope.weeks.getById(created.id)?.offers).toBe('{}');
+
+    const updated = scope.weeks.update(created.id, {
+      news: 'rettet',
+      offers: '{"y":2}',
+    } as never);
+    expect(updated.news).toBe('rettet');
+    expect(updated.offers).toBe('{}');
+    expect(scope.weeks.getById(created.id)?.offers).toBe('{}');
+  });
+});
+
+describe('round 9, funds 3+5: migrate double-checks its marker in an immediate transaction; upsertOffer is one statement', () => {
+  it('migrate.ts repeats the backfill marker check inside an immediate transaction (and reruns stay idempotent)', () => {
+    const source = fs.readFileSync(path.join(process.cwd(), 'lib', 'db', 'migrate.ts'), 'utf8');
+    /* The outside check plus the repeated first statement inside the
+       transaction — the double check fund 3 asks to see in the code. */
+    const markerChecks = source.split(
+      "prepare('SELECT version FROM _migrations WHERE version = ?')",
+    ).length;
+    expect(markerChecks).toBeGreaterThanOrEqual(3); // 2 checks + split remainder
+    expect(source).toContain('.immediate()');
+    expect(source).toContain('markerInsideTransaction');
+
+    /* Idempotence is covered by the migrations suite above; the backfill
+       marker still lands exactly once here. */
+    migrate();
+    migrate();
+    const count = getDb()
+      .$client.prepare('SELECT COUNT(*) AS n FROM _migrations')
+      .get() as { n: number };
+    expect(count.n).toBe(4);
+  });
+
+  it('scope.ts upserts offers with a single INSERT ... ON CONFLICT ... DO UPDATE (COALESCE price in SQL)', () => {
+    const source = fs.readFileSync(path.join(process.cwd(), 'lib', 'db', 'scope.ts'), 'utf8');
+    expect(source).toContain(
+      'ON CONFLICT (household_id, store, item_key, valid_from, valid_to) DO UPDATE',
+    );
+    expect(source).toContain('COALESCE(excluded.price_ore, offers.price_ore)');
+    expect(source).toContain('offers.provenance = \'user-entered\'');
+    expect(source).toContain('imported_at = offers.imported_at');
   });
 });
 

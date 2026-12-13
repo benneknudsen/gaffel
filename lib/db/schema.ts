@@ -4,7 +4,8 @@
 // households is the root table; every other table hangs off it via household_id
 // with ON DELETE CASCADE. Ids are text UUIDs generated with crypto.randomUUID().
 
-import { integer, sqliteTable, text, uniqueIndex, index } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { check, integer, sqliteTable, text, uniqueIndex, index } from 'drizzle-orm/sqlite-core';
 import type { InferSelectModel } from 'drizzle-orm';
 
 export const households = sqliteTable('households', {
@@ -141,13 +142,132 @@ export const ownRecipes = sqliteTable(
   ],
 );
 
-export const schema = { households, setups, weeks, weekItems, ownRecipes };
+// Offers (#25): a household's own entered/imported prices as real rows.
+// There is deliberately no week_id — an offer belongs to the household and
+// applies by validity dates, not to a week row (the weeks.offers JSON blob
+// is dead data after the backfill). price_ore is NULL for an unknown price,
+// never 0; raw_json preserves unknown fields of the original post.
+export const offers = sqliteTable(
+  'offers',
+  {
+    id: text('id').primaryKey(),
+    household_id: text('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    store: text('store').notNull(),
+    item_key: text('item_key').notNull(),
+    label: text('label').notNull(),
+    price_ore: integer('price_ore'),
+    valid_from: text('valid_from').notNull(),
+    valid_to: text('valid_to').notNull(),
+    imported_at: text('imported_at').notNull(),
+    source: text('source').notNull(),
+    source_id: text('source_id').notNull().default(''),
+    provenance: text('provenance').notNull(),
+    raw_json: text('raw_json'),
+    created_at: text('created_at').notNull(),
+    updated_at: text('updated_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('offers_identity_unique').on(
+      t.household_id,
+      t.store,
+      t.item_key,
+      t.valid_from,
+      t.valid_to,
+    ),
+    index('offers_household_validity_idx').on(t.household_id, t.valid_to, t.valid_from),
+    // Mirrors the CHECK constraints in db/migrations/0002-offers.sql
+    // (#25 round 3 fund 6 + round 4 fund 5): known store, non-empty
+    // label/item_key, YYYY-MM-DD-shaped dates, integer-or-null price within
+    // the ceiling, ordered validity, known provenance, and
+    // source/provenance pairing. (That a shaped date is a real calendar
+    // day is enforced in scope.ts, not expressible by these CHECKs.)
+    check('offers_store_known', sql`${t.store} IN ('lidl', 'rema', 'netto')`),
+    check('offers_label_nonempty', sql`length(trim(${t.label})) > 0`),
+    check('offers_item_key_nonempty', sql`length(trim(${t.item_key})) > 0`),
+    check(
+      'offers_valid_from_format',
+      sql`${t.valid_from} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'`,
+    ),
+    check(
+      'offers_valid_to_format',
+      sql`${t.valid_to} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'`,
+    ),
+    check(
+      'offers_price_ore_positive',
+      sql`${t.price_ore} IS NULL OR (typeof(${t.price_ore}) = 'integer' AND ${t.price_ore} > 0 AND ${t.price_ore} <= 10000000)`,
+    ),
+    check('offers_validity_ordered', sql`${t.valid_to} >= ${t.valid_from}`),
+    check(
+      'offers_provenance_known',
+      sql`${t.provenance} IN ('user-entered', 'user-imported')`,
+    ),
+    check(
+      'offers_source_provenance_paired',
+      sql`(${t.source} = 'manual' AND ${t.provenance} = 'user-entered') OR (${t.source} = 'json' AND ${t.provenance} = 'user-imported')`,
+    ),
+  ],
+);
+
+// Offer tombstones (#25 round 9, fund 1): identities the household deleted
+// through /tilbud (offers.remove). Persisted so a snapshot re-import cannot
+// resurrect a deleted offer just because the row is gone from the replay
+// guard's pre-import snapshot; the guard blocks tombstoned identities
+// unless the import runs with explicit overwrite. Written ONLY by
+// offers.remove — removeByIdentity (snapshot tombstones inside a replay)
+// deliberately does not write here, so a later week in the same replay can
+// still restore an identity a snapshot tombstone removed.
+export const offersTombstones = sqliteTable(
+  'offers_tombstones',
+  {
+    household_id: text('household_id')
+      .notNull()
+      .references(() => households.id, { onDelete: 'cascade' }),
+    store: text('store').notNull(),
+    item_key: text('item_key').notNull(),
+    valid_from: text('valid_from').notNull(),
+    valid_to: text('valid_to').notNull(),
+    removed_at: text('removed_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('offers_tombstones_identity_unique').on(
+      t.household_id,
+      t.store,
+      t.item_key,
+      t.valid_from,
+      t.valid_to,
+    ),
+    index('offers_tombstones_household_idx').on(t.household_id),
+    check('offers_tombstones_store_known', sql`${t.store} IN ('lidl', 'rema', 'netto')`),
+    check(
+      'offers_tombstones_item_key_nonempty',
+      sql`length(trim(${t.item_key})) > 0`,
+    ),
+    check(
+      'offers_tombstones_valid_from_format',
+      sql`${t.valid_from} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'`,
+    ),
+    check(
+      'offers_tombstones_valid_to_format',
+      sql`${t.valid_to} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'`,
+    ),
+    check(
+      'offers_tombstones_validity_ordered',
+      sql`${t.valid_to} >= ${t.valid_from}`,
+    ),
+  ],
+);
+
+export const schema = { households, setups, weeks, weekItems, ownRecipes, offers, offersTombstones };
 
 export type Household = InferSelectModel<typeof households>;
 export type SetupRecord = InferSelectModel<typeof setups>;
 export type WeekRecord = InferSelectModel<typeof weeks>;
 export type WeekItemRecord = InferSelectModel<typeof weekItems>;
 export type OwnRecipeRecord = InferSelectModel<typeof ownRecipes>;
+export type OfferRecord = InferSelectModel<typeof offers>;
+export type OfferTombstoneRecord = InferSelectModel<typeof offersTombstones>;
 
 // Create/update inputs per table (issue #21 round 2). `New*` is what
 // create()/upsert() take (id, household_id and timestamps are generated by
@@ -158,14 +278,25 @@ export type NewSetup = Omit<
   'id' | 'household_id' | 'created_at' | 'updated_at'
 >;
 export type UpdateSetup = Partial<NewSetup>;
+/* The dead weeks.offers column is not writable through the repository
+   (#25 round 9, fund 4): 'offers' is omitted from both input types, and
+   createWeek/updateWeek strip it at runtime too, so the column always
+   keeps its '{}' default (legacy blobs seeded before the offers table
+   existed are only ever READ, by the one-time backfill). */
 export type NewWeek = { year: number; week_number: number } & Partial<
   Omit<
     WeekRecord,
-    'id' | 'household_id' | 'created_at' | 'updated_at' | 'year' | 'week_number'
+    | 'id'
+    | 'household_id'
+    | 'created_at'
+    | 'updated_at'
+    | 'year'
+    | 'week_number'
+    | 'offers'
   >
 >;
 export type UpdateWeek = Partial<
-  Omit<WeekRecord, 'id' | 'household_id' | 'created_at' | 'updated_at'>
+  Omit<WeekRecord, 'id' | 'household_id' | 'created_at' | 'updated_at' | 'offers'>
 >;
 export type NewWeekItem = { week_id: string } & Partial<
   Omit<
@@ -185,3 +316,5 @@ export type NewOwnRecipe = { name: string } & Partial<
 export type UpdateOwnRecipe = Partial<
   Omit<OwnRecipeRecord, 'id' | 'household_id' | 'created_at' | 'updated_at'>
 >;
+export type NewOffer = Omit<OfferRecord, 'id' | 'household_id' | 'created_at' | 'updated_at'>;
+export type UpdateOffer = Partial<NewOffer>;

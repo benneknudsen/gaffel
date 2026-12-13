@@ -4,6 +4,8 @@
 
 export { getDb } from './client';
 export { migrate } from './migrate';
+export { backfillOffersFromWeeks } from './offers-backfill';
+export type { BackfillOffersResult } from './offers-backfill';
 export { withHousehold, assertOwnership, OwnershipError } from './scope';
 export {
   createHousehold,
@@ -17,6 +19,8 @@ export type {
   WeekRecord,
   WeekItemRecord,
   OwnRecipeRecord,
+  OfferRecord,
+  OfferTombstoneRecord,
   NewHousehold,
   NewSetup,
   UpdateSetup,
@@ -26,5 +30,7 @@ export type {
   UpdateWeekItem,
   NewOwnRecipe,
   UpdateOwnRecipe,
+  NewOffer,
+  UpdateOffer,
 } from './schema';
 export type { MigrationResult } from './migrate';
