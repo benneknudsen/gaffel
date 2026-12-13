@@ -68,35 +68,22 @@ describe('summariesFor sum2 demo marking (#20)', () => {
   });
 });
 
-describe('zip validation unchanged (#20)', () => {
-  it('still says the prototype only covers 8600', () => {
+describe('zip validation (#23: any four-digit postal code, no longer 8600-only)', () => {
+  it('accepts 2000 and 8600, rejects codes without exactly four digits', () => {
     expect(validateZip('8600')).toBe('');
-    expect(validateZip('2000')).toContain('Prototypen dækker kun 8600');
+    expect(validateZip('2000')).toBe('');
     expect(validateZip('860')).toContain('fire cifre');
   });
 
-  it('validateStep step 1 surfaces the unchanged zip message', () => {
-    const bad = validateStep(1, {
-      weekStatus: 'new',
-      days: ['man', 'tir', 'ons'],
-      zip: '2000',
-      liveCount: 1,
-      readSig: '',
-      sig: '',
-    });
-    expect(bad.ok).toBe(false);
-    expect(bad.zipError).toContain('Prototypen dækker kun 8600');
-    expect(bad.focus).toBe('zip');
-
-    const ok = validateStep(1, {
-      weekStatus: 'new',
-      days: ['man', 'tir', 'ons'],
-      zip: '8600',
-      liveCount: 1,
-      readSig: '',
-      sig: '',
-    });
+  it('validateStep step 1 accepts 2000 and surfaces the four-digit message for bad codes', () => {
+    const base = { weekStatus: 'new', days: ['man', 'tir', 'ons'], liveCount: 1, readSig: '', sig: '' };
+    const ok = validateStep(1, { ...base, zip: '2000' });
     expect(ok.ok).toBe(true);
     expect(ok.zipError).toBe('');
+
+    const bad = validateStep(1, { ...base, zip: '860' });
+    expect(bad.ok).toBe(false);
+    expect(bad.zipError).toContain('fire cifre');
+    expect(bad.focus).toBe('zip');
   });
 });
