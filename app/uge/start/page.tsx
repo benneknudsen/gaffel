@@ -201,6 +201,7 @@ export default async function Page({ searchParams }: PageProps = {}) {
         seed={seed}
         offers={offers}
         householdId={selected ? selected.id : null}
+        householdCount={households.length}
       />
     </main>
   );

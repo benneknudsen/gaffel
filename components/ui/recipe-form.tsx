@@ -37,6 +37,7 @@ function options(obj: Record<string, string>) {
 
 export function RecipeFormDialog({
   open,
+  householdId,
   dayLabel,
   finalFocus,
   recipe,
@@ -44,6 +45,9 @@ export function RecipeFormDialog({
   onSave,
 }: {
   open: boolean;
+  /* Selected household (#48): own recipes are saved under that household's
+     scoped browser key. Absent (the unscoped overview) keeps the legacy key. */
+  householdId?: string | null;
   dayLabel?: string;
   finalFocus?: string;
   recipe?: Recipe | null;
@@ -126,10 +130,10 @@ export function RecipeFormDialog({
       base: { lidl: lidl || 0, rema: rema || 0, kombi: combo || 0 },
       custom: true,
     };
-    let list = ownRecipes();
+    let list = ownRecipes(householdId);
     if (recipe) list = list.map((r) => (r.id === recipe.id ? rec : r));
     else list.push(rec);
-    saveOwn(list);
+    saveOwn(list, householdId);
     onSave(rec);
     onOpenChange(false);
   }

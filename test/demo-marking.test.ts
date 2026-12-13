@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { RECIPES, type Recipe } from '../lib/gaffel-data';
+import { fmt, saveOf, seedWeek, type WeekState } from '../lib/gaffel-state';
 import {
   MATCH,
   flyerStatus,
   readSummaryFor,
+  savingLabel,
   sigFor,
   summariesFor,
   validateStep,
   validateZip,
 } from '../lib/gaffel-weekflow';
-import type { WeekState } from '../lib/gaffel-state';
 
 const liveOffers: WeekState['offers'] = {
   lidl: { live: true, day: '', count: 42 },
@@ -65,6 +67,26 @@ describe('summariesFor sum2 demo marking (#20)', () => {
     expect(sums[2]).toContain('simuleret');
     expect(sums[2]).not.toContain('læst');
     expect(sums[2]).toBe('42 tilbud simuleret');
+  });
+});
+
+describe('savingLabel demo marking (#48, criterion 5)', () => {
+  it('returns null when there is nothing to save', () => {
+    const state = seedWeek(45);
+    expect(savingLabel(state, null)).toBeNull();
+    expect(savingLabel(state, undefined)).toBeNull();
+    expect(savingLabel(state, { offers: [] } as unknown as Recipe)).toBeNull();
+  });
+
+  it('otherwise marks the amount as an example, with the amount in comma-decimal format', () => {
+    const state = seedWeek(45);
+    const r = RECIPES.find((recipe) => saveOf(state, recipe) > 0);
+    expect(r).toBeDefined();
+    const label = savingLabel(state, r);
+    expect(label).toContain('Eksempel');
+    expect(label).toContain(fmt(saveOf(state, r)));
+    expect(label).toContain(',');
+    expect(label).toBe('Eksempel · spar ' + fmt(saveOf(state, r)) + ' kr');
   });
 });
 

@@ -114,6 +114,18 @@ export const intFmt = (n: number): string => String(Math.round(n));
 
 const mem = new Map<string, string>();
 
+/* Household-scoped keys (#48): with a household id every key is
+   namespaced `gaffel-<householdId>-...`; without one the legacy keys
+   are used exactly as before. Callers that know there is more than one
+   household always pass the id (for reads and writes alike), so
+   pre-#48 legacy data — which cannot be attributed to any household —
+   is never read back by a namespaced household, in any order. */
+function storageKey(base: string, householdId?: string | null): string {
+  if (!householdId) return base;
+  const rest = base.startsWith('gaffel-') ? base.slice('gaffel-'.length) : base;
+  return 'gaffel-' + householdId + '-' + rest;
+}
+
 function readKey<T>(key: string): T | null {
   let raw: string | null = null;
   try {
@@ -150,20 +162,39 @@ function dropKey(key: string): void {
 }
 
 /**
- * Raw snapshot of every `gaffel-*` key in localStorage (issue #22 import).
- * Returns an empty object when storage is unavailable or inaccessible
- * (no window, blocked storage) — callers must not guess beyond that.
+ * Raw snapshot of `gaffel-*` keys in localStorage (issue #22 import),
+ * following the same scoping rule as storageKey (#48): with a household
+ * id, only that household's `gaffel-<householdId>-...` keys are returned,
+ * with the namespace stripped back to plain `gaffel-...` names so the
+ * import parser sees exactly the key names it already understands —
+ * legacy (non-namespaced) keys are never included. Without an id, the
+ * legacy keys are returned as before (every non-namespaced `gaffel-*`
+ * key); namespaced keys belonging to a household are not included, so
+ * there is no cross-reading in either case. Returns an empty object when
+ * storage is unavailable or inaccessible (no window, blocked storage) —
+ * callers must not guess beyond that.
  */
-export function browserSnapshot(): Record<string, string> {
+export function browserSnapshot(householdId?: string | null): Record<string, string> {
   const out: Record<string, string> = {};
   try {
     if (typeof window === 'undefined') return out;
     const storage = window.localStorage;
+    const nsPrefix = householdId ? 'gaffel-' + householdId + '-' : null;
+    /* Namespaced household-scoped shapes (week records, the active-week
+       pointer, own recipes and setup — see storageKey/keyOf above): these
+       belong to some household and are never legacy data. */
+    const namespacedScoped = /^gaffel-.+-(?:uge-(?:\d{4}-)?\d{1,2}-v1|aktiv-uge|egne-reter|setup-v1)$/;
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
       if (!key || !key.startsWith('gaffel-')) continue;
       const value = storage.getItem(key);
-      if (value != null) out[key] = value;
+      if (value == null) continue;
+      if (nsPrefix) {
+        if (key.startsWith(nsPrefix)) out['gaffel-' + key.slice(nsPrefix.length)] = value;
+        continue;
+      }
+      if (namespacedScoped.test(key)) continue;
+      out[key] = value;
     }
     return out;
   } catch {
@@ -224,8 +255,8 @@ export function defaultStores(setup: Setup): string[] {
 
 /* ───────── Week state, one record per week ───────── */
 
-function keyOf(week: number): string {
-  return 'gaffel-uge-' + week + '-v1';
+function keyOf(week: number, householdId?: string | null): string {
+  return storageKey('gaffel-uge-' + week + '-v1', householdId);
 }
 
 function offersFor(): WeekState['offers'] {
@@ -267,9 +298,9 @@ export function seedWeek(week: number, setup: Setup = setup0()): WeekState {
   return s;
 }
 
-export function load(week: number, setup: Setup = setup0()): WeekState {
+export function load(week: number, setup: Setup = setup0(), householdId?: string | null): WeekState {
   const f = fresh(week, setup);
-  const saved = readKey<WeekState>(keyOf(week));
+  const saved = readKey<WeekState>(keyOf(week, householdId));
   if (saved && saved.pick && saved.lock && STORES[saved.store] && STATUS[saved.weekStatus]) {
     (Object.keys(f) as Array<keyof WeekState>).forEach((k) => {
       if (saved[k] != null) (f as unknown as Record<string, unknown>)[k] = saved[k];
@@ -280,16 +311,18 @@ export function load(week: number, setup: Setup = setup0()): WeekState {
   return seedWeek(week, setup);
 }
 
-/* The active week as stored, falling back to the seed demo week 45. */
-export function loadActiveWeek(setup: Setup = setup0()): WeekState {
-  const cur = Number(readKey<number>(CUR_KEY));
+/* The active week as stored, falling back to the seed demo week 45. With a
+   household id both the active-week pointer and the week record are that
+   household's scoped keys (#48); without one, the legacy keys as before. */
+export function loadActiveWeek(setup: Setup = setup0(), householdId?: string | null): WeekState {
+  const cur = Number(readKey<number>(storageKey(CUR_KEY, householdId)));
   const week = WEEKS[cur] ? cur : WEEK_NOS[0];
-  return load(week, setup);
+  return load(week, setup, householdId);
 }
 
-export function save(state: WeekState): void {
-  writeKey(keyOf(state.week), state);
-  writeKey(CUR_KEY, state.week);
+export function save(state: WeekState, householdId?: string | null): void {
+  writeKey(storageKey('gaffel-uge-' + state.week + '-v1', householdId), state);
+  writeKey(storageKey(CUR_KEY, householdId), state.week);
 }
 
 export function isNew(state: WeekState): boolean {
@@ -389,18 +422,18 @@ export function status(state: WeekState, d: Dish): { tone: string; text: string 
 
 /* ───────── Recipe bank lookups ───────── */
 
-export function ownRecipes(): Recipe[] {
-  const a = readKey<Recipe[]>(OWN_KEY);
+export function ownRecipes(householdId?: string | null): Recipe[] {
+  const a = readKey<Recipe[]>(storageKey(OWN_KEY, householdId));
   return Array.isArray(a) ? a.filter((r) => r && r.id && r.custom) : [];
 }
 
-export function saveOwn(list: Recipe[]): void {
-  writeKey(OWN_KEY, list);
+export function saveOwn(list: Recipe[], householdId?: string | null): void {
+  writeKey(storageKey(OWN_KEY, householdId), list);
 }
 
-export function deleteOwn(id: string): Recipe[] {
-  const next = ownRecipes().filter((r) => r.id !== id);
-  saveOwn(next);
+export function deleteOwn(id: string, householdId?: string | null): Recipe[] {
+  const next = ownRecipes(householdId).filter((r) => r.id !== id);
+  saveOwn(next, householdId);
   return next;
 }
 
@@ -708,6 +741,11 @@ export function setStore(state: WeekState, store: string): WeekState | null {
   return { ...state, store: store as StoreKey };
 }
 
+/* The lock is client-only until #26: it lives solely in the browser-scoped
+   WeekState.lock above, so with the whole week state household-scoped it
+   can no longer leak between households — but weeks.status /
+   week_items.locked_by on the server are not written by toggleLock or
+   lockWeek yet, and no server-side guard may rely on this lock. */
 export function toggleLock(state: WeekState, id: number): WeekState {
   const lock = { ...state.lock };
   if (lock[id]) delete lock[id];
@@ -756,10 +794,11 @@ export function quickStart(
   return { ...started, stores: prev };
 }
 
-export function resetWeeks(): void {
-  WEEK_NOS.forEach((n) => dropKey(keyOf(n)));
-  dropKey(CUR_KEY);
-  dropKey(SETUP_KEY);
+export function resetWeeks(householdId?: string | null): void {
+  WEEK_NOS.forEach((n) => dropKey(keyOf(n, householdId)));
+  dropKey(storageKey(CUR_KEY, householdId));
+  dropKey(storageKey(OWN_KEY, householdId));
+  dropKey(storageKey(SETUP_KEY, householdId));
 }
 
 export { SEASON_ALL };

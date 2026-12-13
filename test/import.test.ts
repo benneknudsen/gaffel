@@ -458,6 +458,52 @@ describe('browserSnapshot', () => {
     });
   });
 
+  it('criterion 3 (#48 round 4): browserSnapshot follows the namespacing rule — with an id only that household’s namespaced keys (stripped to gaffel- names), without an id only the legacy keys, and no marker in either', () => {
+    const backing = new Map([
+      ['gaffel-uge-45-v1', '{"husstand":"A"}'],
+      ['gaffel-aktiv-uge', '45'],
+      ['gaffel-egne-reter', '[{"id":"a-ret"}]'],
+      ['gaffel-setup-v1', '{"zip":"8600"}'],
+      ['gaffel-B-uge-46-v1', '{"husstand":"B"}'],
+      ['gaffel-B-aktiv-uge', '46'],
+      ['gaffel-B-egne-reter', '[{"id":"b-ret"}]'],
+      ['other-app', 'x'],
+    ]);
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        get length() {
+          return backing.size;
+        },
+        key: (i: number) => [...backing.keys()][i] ?? null,
+        getItem: (k: string) => backing.get(k) ?? null,
+      },
+    };
+
+    const forB = browserSnapshot('B');
+    expect(forB).toEqual({
+      'gaffel-uge-46-v1': '{"husstand":"B"}',
+      'gaffel-aktiv-uge': '46',
+      'gaffel-egne-reter': '[{"id":"b-ret"}]',
+    });
+    expect(Object.values(forB).some((v) => v.includes('"A"'))).toBe(false);
+    expect(forB['gaffel-husstand-ejer']).toBeUndefined();
+
+    /* A named household never snapshot-reads legacy keys: A has only
+       legacy keys in this storage, so its scoped snapshot is empty. */
+    expect(browserSnapshot('A')).toEqual({});
+
+    const legacyOnly = browserSnapshot(null);
+    expect(legacyOnly).toEqual({
+      'gaffel-uge-45-v1': '{"husstand":"A"}',
+      'gaffel-aktiv-uge': '45',
+      'gaffel-egne-reter': '[{"id":"a-ret"}]',
+      'gaffel-setup-v1': '{"zip":"8600"}',
+    });
+    expect(Object.values(legacyOnly).some((v) => v.includes('"B"'))).toBe(false);
+    expect(legacyOnly['gaffel-husstand-ejer']).toBeUndefined();
+    expect(browserSnapshot()).toEqual(legacyOnly);
+  });
+
   it('returns an empty object when storage is inaccessible', () => {
     (globalThis as { window?: unknown }).window = {
       get localStorage(): never {

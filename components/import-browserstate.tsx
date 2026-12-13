@@ -50,8 +50,8 @@ export function ImportBrowserState({ households }: { households: ImportHousehold
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    setSnapshot(browserSnapshot());
-  }, []);
+    setSnapshot(browserSnapshot(households.length > 1 ? householdId : null));
+  }, [householdId]);
 
   const preview = useMemo(() => (snapshot ? previewSnapshot(snapshot) : null), [snapshot]);
 
