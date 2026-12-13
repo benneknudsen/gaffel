@@ -149,6 +149,28 @@ function dropKey(key: string): void {
   }
 }
 
+/**
+ * Raw snapshot of every `gaffel-*` key in localStorage (issue #22 import).
+ * Returns an empty object when storage is unavailable or inaccessible
+ * (no window, blocked storage) — callers must not guess beyond that.
+ */
+export function browserSnapshot(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    if (typeof window === 'undefined') return out;
+    const storage = window.localStorage;
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith('gaffel-')) continue;
+      const value = storage.getItem(key);
+      if (value != null) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 /* ───────── Setup ───────── */
 
 const SETUP_KEY = 'gaffel-setup-v1';
