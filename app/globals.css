@@ -601,8 +601,8 @@ body[data-week-status="new"] .duel { color: var(--ink-2); }
 .dlg__wide { grid-column: 1 / -1; }
 .dlg__seasons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .dlg .opt--tight { min-height: 44px; padding: 8px 12px; background: var(--chalk); }
-.dlg .tfield select, .dlg .tfield textarea { min-height: 48px; padding: 0 12px; background: var(--chalk); border: 0; border-radius: var(--r-small); font-size: 16px; }
-.dlg .tfield textarea { padding: 10px 12px; resize: vertical; }
+.dlg .tfield select, .dlg .tfield textarea, .tfield textarea { min-height: 48px; padding: 0 12px; background: var(--chalk); border: 0; border-radius: var(--r-small); font-size: 16px; }
+.dlg .tfield textarea, .tfield textarea { padding: 10px 12px; resize: vertical; }
 .dlg__inghead { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding-bottom: 6px; }
 .ingrow { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, .8fr) 92px 92px 44px; gap: 8px; padding: 6px 0; }
 .ingrow input { min-height: 44px; padding: 0 10px; background: var(--chalk); border: 0; border-radius: var(--r-small); font-size: 15px; min-width: 0; }
