@@ -4,12 +4,24 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addOffer, importOffers, removeOffer } from '../app/tilbud/actions';
 import TilbudPage from '../app/tilbud/page';
-import { createHousehold, getDb, listHouseholds, migrate, withHousehold } from '../lib/db';
+import {
+  OwnershipError,
+  backfillOffersFromWeeks,
+  createHousehold,
+  getDb,
+  listHouseholds,
+  migrate,
+  withHousehold,
+  type NewOffer,
+} from '../lib/db';
 import { buildPlan, planStats, seedWeek, setup0 } from '../lib/gaffel-state';
 import {
   canGenerateFromOffers,
   genToastFor,
   offersFromRealOffers,
+  offersInWeekRange,
+  plannedWeekRange,
+  plannedWeeksRange,
   provenanceBlocksModel,
   resolveHouseholdSelection,
   selForWeek,
@@ -18,19 +30,18 @@ import {
 } from '../lib/gaffel-weekflow';
 import { isoWeekAndYear as browserIsoWeekAndYear } from '../lib/import/browserstate';
 import {
-  collectStoredOffers,
-  collectStoredOffersDetailed,
-  collectWeekOffersDetailed,
-  mergeOffers,
+  newOfferFromOffer,
+  offerFromRecord,
+  parseOfferIdentityString,
   parseStoredOffers,
-  serializeStoredOffers,
-  serializeStoredOffersDetailed,
   validateImport,
+  validateTombstone,
 } from '../lib/tilbud/import';
 import {
   danishDay,
   isCurrent,
   isoWeekAndYear,
+  isoWeekRange,
   offerIdentity,
   statusOf,
   summarizeOffers,
@@ -71,6 +82,33 @@ function makeOffer(overrides: Partial<Offer> = {}): Offer {
   };
 }
 
+function makeNewOffer(overrides: Partial<NewOffer> = {}): NewOffer {
+  return {
+    store: 'lidl',
+    item_key: 'kylling',
+    label: 'Hel kylling',
+    price_ore: 3995,
+    valid_from: '2026-12-14',
+    valid_to: '2026-12-20',
+    imported_at: '2026-12-13T09:00:00.000Z',
+    source: 'json',
+    source_id: 'test-kylling-1',
+    provenance: 'user-imported',
+    raw_json: JSON.stringify(validOfferJson()),
+    ...overrides,
+  };
+}
+
+/* Seed an offers-table row directly (the table-world equivalent of the old
+   weeks.offers fixtures). */
+function seedOfferRecord(householdId: string, offer: Offer): void {
+  withHousehold(householdId).offers.upsert(newOfferFromOffer(offer));
+}
+
+function listOffers(householdId: string): Offer[] {
+  return withHousehold(householdId).offers.list().map(offerFromRecord);
+}
+
 /* ───────── Temporary database (same pattern as test/setup.test.ts) ───────── */
 
 const tempDirs: string[] = [];
@@ -98,9 +136,9 @@ afterEach(() => {
   }
 });
 
-/* test/db.test.ts briefly writes a broken migration into db/migrations/
-   while test files run in parallel; retry through that window instead of
-   racing it (same helper pattern as test/setup.test.ts). */
+/* test/db.test.ts briefly writes a broken migration into a temp copy of
+   db/migrations/ while test files run in parallel; retry through that
+   window instead of racing it (same helper pattern as test/setup.test.ts). */
 async function withRetry<T>(fn: () => T | Promise<T>): Promise<T> {
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
@@ -117,6 +155,57 @@ async function migrateWithRetry(): Promise<void> {
   await withRetry(() => migrate());
 }
 
+/* Simulate a pre-backfill database (round 4, fund 6): the marker written
+   by the empty-db migrate above — or by a successful backfill run itself —
+   is removed so the next migrate()/direct backfill actually replays. */
+function resetBackfillMarker(): void {
+  getDb()
+    .$client.prepare("DELETE FROM _migrations WHERE version = 'backfill-offers-v1'")
+    .run();
+}
+
+/* Walk a server component's returned element tree without rendering the
+   client islands (which need a browser/router). The page-local
+   HouseholdChooser is a plain function component with no hooks, so it is
+   invoked directly to expose its links. */
+interface ElementLike {
+  type: unknown;
+  props: Record<string, unknown> | null;
+}
+
+function collectElements(node: unknown, out: ElementLike[] = []): ElementLike[] {
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, out);
+    return out;
+  }
+  if (node && typeof node === 'object' && 'type' in node && 'props' in node) {
+    const el = node as ElementLike;
+    out.push(el);
+    if (
+      typeof el.type === 'function' &&
+      ((el.type as { name?: string }).name === 'HouseholdChooser' ||
+        (el.type as { name?: string }).name === 'NoHouseholdState')
+    ) {
+      collectElements((el.type as (props: Record<string, unknown> | null) => unknown)(el.props), out);
+    } else {
+      collectElements(el.props?.children, out);
+    }
+  }
+  return out;
+}
+
+function elementsNamed(elements: ElementLike[], name: string): ElementLike[] {
+  return elements.filter(
+    (el) => typeof el.type === 'function' && (el.type as { name?: string }).name === name,
+  );
+}
+
+function anchorHrefs(elements: ElementLike[]): string[] {
+  return elements
+    .filter((el) => el.type === 'a')
+    .map((el) => String(el.props?.href ?? ''));
+}
+
 describe('validateImport (criterion 1)', () => {
   it('accepts a valid array and normalises origin fields', () => {
     const result = validateImport([validOfferJson()], { now: NOW });
@@ -125,16 +214,18 @@ describe('validateImport (criterion 1)', () => {
     expect(result.offers).toHaveLength(1);
     expect(result.offers[0]).toMatchObject({
       store: 'lidl',
-      itemKey: 'kylling',
+      item_key: 'kylling',
       label: 'Hel kylling',
-      priceOre: 3995,
-      validFrom: '2026-12-14',
-      validTo: '2026-12-20',
-      importedAt: '2026-12-13T09:00:00.000Z',
+      price_ore: 3995,
+      valid_from: '2026-12-14',
+      valid_to: '2026-12-20',
+      imported_at: '2026-12-13T09:00:00.000Z',
       source: 'json',
-      sourceId: 'test-kylling-1',
+      source_id: 'test-kylling-1',
       provenance: 'user-imported',
     });
+    expect(result.skipped).toBe(0);
+    expect(result.droppedFields).toEqual([]);
   });
 
   it('accepts a missing price as an unknown price (null), stamped with now when importedAt is absent', () => {
@@ -142,8 +233,8 @@ describe('validateImport (criterion 1)', () => {
     const result = validateImport([withoutPrice], { now: NOW });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('expected ok');
-    expect(result.offers[0].priceOre).toBeNull();
-    expect(result.offers[0].importedAt).toBe(NOW.toISOString());
+    expect(result.offers[0].price_ore).toBeNull();
+    expect(result.offers[0].imported_at).toBe(NOW.toISOString());
   });
 
   it('rejects priceOre 12.5 with the concrete path', () => {
@@ -151,6 +242,7 @@ describe('validateImport (criterion 1)', () => {
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected failure');
     expect(result.errors.join('\n')).toContain('offers[0].priceOre: skal være heltal i øre');
+    expect(result.skipped).toBe(1);
   });
 
   it('rejects a missing validTo with the concrete path', () => {
@@ -186,38 +278,6 @@ describe('validateImport (criterion 1)', () => {
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected failure');
     expect(result.errors.join('\n')).toContain('offers[0].validTo:');
-  });
-});
-
-describe('mergeOffers (criterion 2)', () => {
-  it('is idempotent: the same input twice yields the same offers', () => {
-    const offer = makeOffer();
-    const once = mergeOffers([], [offer]);
-    const twice = mergeOffers(once, [offer]);
-    expect(twice).toHaveLength(1);
-    expect(twice).toEqual(once);
-  });
-
-  it('keeps different validity periods for the same item apart', () => {
-    const first = makeOffer();
-    const later = makeOffer({
-      validFrom: '2026-12-21',
-      validTo: '2026-12-27',
-      priceOre: 4495,
-      sourceId: 'test-kylling-2',
-    });
-    const merged = mergeOffers([first], [later]);
-    expect(merged).toHaveLength(2);
-    expect(merged.map((o) => o.validFrom)).toEqual(['2026-12-14', '2026-12-21']);
-    expect(merged.map((o) => o.priceOre)).toEqual([3995, 4495]);
-  });
-
-  it('replaces the price on an identity conflict (correction) without duplicating', () => {
-    const corrected = makeOffer({ priceOre: 3495, label: 'Hel kylling, rettet pris' });
-    const merged = mergeOffers([makeOffer()], [corrected]);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].priceOre).toBe(3495);
-    expect(merged[0].label).toBe('Hel kylling, rettet pris');
   });
 });
 
@@ -275,7 +335,6 @@ describe('persistence through withHousehold (criterion 5)', () => {
     await migrateWithRetry();
     const household = createHousehold('Tilbudstest husstand');
     const scope = withHousehold(household.id);
-    scope.weeks.create({ year: 2026, week_number: 51 });
 
     const added = await withRetry(() =>
       addOffer(household.id, {
@@ -294,8 +353,9 @@ describe('persistence through withHousehold (criterion 5)', () => {
     );
     expect(imported.ok).toBe(true);
 
-    const reloaded = collectStoredOffers(scope.weeks.list().map((week) => week.offers));
+    const reloaded = listOffers(household.id);
     expect(reloaded).toHaveLength(2);
+    expect(scope.offers.list()).toHaveLength(2);
 
     const manual = reloaded.find((o) => o.itemKey === 'salsiccia');
     expect(manual).toMatchObject({
@@ -319,8 +379,7 @@ describe('persistence through withHousehold (criterion 5)', () => {
       importOffers(household.id, JSON.stringify([validOfferJson()])),
     );
     expect(repeated.ok).toBe(true);
-    const afterRepeat = collectStoredOffers(scope.weeks.list().map((week) => week.offers));
-    expect(afterRepeat).toHaveLength(2);
+    expect(listOffers(household.id)).toHaveLength(2);
   });
 });
 
@@ -334,7 +393,7 @@ describe('week start reads setup server-side (criterion 6)', () => {
     expect(source).not.toContain('loadSetup');
     expect(source).toContain('withHousehold');
     expect(source).toContain('.setups.get()');
-    expect(source).toContain('.weeks.list()');
+    expect(source).toContain('.offers.listValid(');
   });
 });
 
@@ -412,7 +471,7 @@ describe('round 2 fund 1: invalid priceOre is never current', () => {
     }
   });
 
-  it('parseStoredOffers skips only the invalid item and reports how many', () => {
+  it('parseStoredOffers preserves a price-invalid item as a NULL-price row and reports it', () => {
     const valid = validOfferJson({ validFrom: '2026-12-13', validTo: '2026-12-19' });
     const invalid = validOfferJson({
       itemKey: 'tofu',
@@ -421,9 +480,25 @@ describe('round 2 fund 1: invalid priceOre is never current', () => {
       sourceId: 'test-tofu-bad',
     });
     const parsed = parseStoredOffers(JSON.stringify([valid, invalid]));
-    expect(parsed.skipped).toBe(1);
+    /* Round 9: a post that fails only on its price is preserved (not
+       skipped) as a NULL-price row with its original JSON; `skipped` now
+       counts only posts that cannot be preserved at all. */
+    expect(parsed.skipped).toBe(0);
     expect(parsed.offers).toHaveLength(1);
     expect(parsed.offers[0].itemKey).toBe('kylling');
+    expect(parsed.preservedInvalid).toHaveLength(1);
+    expect(parsed.preservedInvalid[0]).toMatchObject({
+      store: 'lidl',
+      item_key: 'tofu',
+      label: 'Tofu',
+      price_ore: null,
+      valid_from: '2026-12-14',
+      valid_to: '2026-12-20',
+    });
+    expect(JSON.parse(parsed.preservedInvalid[0].raw_json ?? '{}').priceOre).toBe(0);
+    expect(parsed.invalidItems).toHaveLength(1);
+    expect(parsed.invalidItems[0].identity).toBe('lidl|tofu|2026-12-14|2026-12-20');
+    expect(parsed.invalidItems[0].preservedRow).not.toBeNull();
   });
 
   it('parseStoredOffers reads the stored map shape item by item', () => {
@@ -432,16 +507,16 @@ describe('round 2 fund 1: invalid priceOre is never current', () => {
     const raw = JSON.stringify({ lidl: { live: true, day: '', count: 2, items: [valid, invalid] } });
     const parsed = parseStoredOffers(raw);
     expect(parsed.offers).toHaveLength(1);
-    expect(parsed.skipped).toBe(1);
+    expect(parsed.preservedInvalid).toHaveLength(1);
+    expect(parsed.skipped).toBe(0);
   });
 
-  it('collectStoredOffers keeps the valid offer across a week with a bad item', () => {
-    const valid = validOfferJson({ validFrom: '2026-12-13', validTo: '2026-12-19' });
-    const invalid = validOfferJson({ itemKey: 'tofu', priceOre: 20000000, sourceId: 'test-tofu-bad-3' });
-    const detailed = collectStoredOffersDetailed([JSON.stringify([valid, invalid])]);
-    expect(detailed.skipped).toBe(1);
-    expect(detailed.offers).toHaveLength(1);
-    expect(collectStoredOffers([JSON.stringify([valid, invalid])])).toHaveLength(1);
+  it('parseStoredOffers counts a wholly unreadable column as one skipped value', () => {
+    expect(parseStoredOffers('det er ikke json {')).toMatchObject({ offers: [], skipped: 1 });
+    expect(parseStoredOffers('det er ikke json {').invalidItems).toHaveLength(1);
+    expect(parseStoredOffers('42')).toMatchObject({ offers: [], skipped: 1 });
+    expect(parseStoredOffers('')).toMatchObject({ offers: [], skipped: 0 });
+    expect(parseStoredOffers('').invalidItems).toEqual([]);
   });
 });
 
@@ -547,248 +622,25 @@ describe('round 2 fund 2: demo flyers never reach step 04 / generation', () => {
       path.join(process.cwd(), 'app', 'uge', 'start', 'page.tsx'),
       'utf8',
     );
-    expect(source).toContain('withRealOffers(seedWeek(46, setup), offers)');
+    expect(source).toContain('withRealOffers(plannedState, offers, plannedRange)');
+    expect(source).toContain('plannedWeekRange(plannedState.week)');
   });
 });
 
-/* ───────── Round 3, fund 1: import writes only to the current ISO week ───────── */
+/* ───────── Household selection: explicit, never by index ───────── */
 
-interface ElementLike {
-  type: unknown;
-  props: Record<string, unknown> | null;
-}
-
-/* Walk a server component's returned element tree without rendering the
-   client islands (which need a browser/router). The page-local
-   HouseholdChooser is a plain function component with no hooks, so it is
-   invoked directly to expose its links. */
-function collectElements(node: unknown, out: ElementLike[] = []): ElementLike[] {
-  if (Array.isArray(node)) {
-    for (const child of node) collectElements(child, out);
-    return out;
-  }
-  if (node && typeof node === 'object' && 'type' in node && 'props' in node) {
-    const el = node as ElementLike;
-    out.push(el);
-    if (
-      typeof el.type === 'function' &&
-      ((el.type as { name?: string }).name === 'HouseholdChooser' ||
-        (el.type as { name?: string }).name === 'NoHouseholdState')
-    ) {
-      collectElements((el.type as (props: Record<string, unknown> | null) => unknown)(el.props), out);
-    } else {
-      collectElements(el.props?.children, out);
-    }
-  }
-  return out;
-}
-
-function elementsNamed(elements: ElementLike[], name: string): ElementLike[] {
-  return elements.filter(
-    (el) => typeof el.type === 'function' && (el.type as { name?: string }).name === name,
-  );
-}
-
-function anchorHrefs(elements: ElementLike[]): string[] {
-  return elements
-    .filter((el) => el.type === 'a')
-    .map((el) => String(el.props?.href ?? ''));
-}
-
-describe('round 3 fund 1: import writes only to the current ISO week', () => {
-  /* Round 5 (fund 6): the week is explicit, never captured from the wall
-     clock at collection time — a run crossing a week boundary would
-     otherwise seed one week and write to the next. Freeze Date at NOW
-     (2026-12-13, ISO week 50) so seed and action agree deterministically;
-     only Date is faked, timers (withRetry) stay real. */
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-  const { year, week } = isoWeekAndYear(NOW);
-  const otherYearWeek = { year: year - 1, week: 1 };
-
-  async function seedHouseholdWithTwoWeeks(currentStatus: 'new' | 'locked' = 'new') {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 3 ugehusstand');
-    const scope = withHousehold(household.id);
-    const otherOffer = makeOffer({
-      itemKey: 'anden-uge',
-      label: 'Anden uge',
-      sourceId: 'round3-anden-uge',
-    });
-    const currentOffer = makeOffer({
-      itemKey: 'denne-uge',
-      label: 'Denne uge',
-      sourceId: 'round3-denne-uge',
-    });
-    scope.weeks.create({
-      year: otherYearWeek.year,
-      week_number: otherYearWeek.week,
-      offers: JSON.stringify([otherOffer]),
-    });
-    scope.weeks.create({
-      year,
-      week_number: week,
-      status: currentStatus,
-      offers: JSON.stringify([currentOffer]),
-    });
-    return { household, scope };
-  }
-
-  it('importing leaves the other week byte-identical and writes only the current week', async () => {
-    const { household, scope } = await seedHouseholdWithTwoWeeks();
-    const otherBefore = scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers;
-
-    const imported = await withRetry(() =>
-      importOffers(
-        household.id,
-        JSON.stringify([
-          validOfferJson({ itemKey: 'importeret-vare', label: 'Importeret vare', sourceId: 'round3-importeret' }),
-        ]),
-      ),
-    );
-    expect(imported.ok).toBe(true);
-
-    expect(scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers).toBe(otherBefore);
-
-    const currentOffers = parseStoredOffers(
-      scope.weeks.getByYearWeek(year, week)?.offers ?? '',
-    ).offers;
-    expect(currentOffers.map((o) => o.itemKey)).toEqual(
-      expect.arrayContaining(['denne-uge', 'importeret-vare']),
-    );
-    expect(currentOffers.map((o) => o.itemKey)).not.toContain('anden-uge');
-
-    if (!imported.ok) throw new Error('expected ok');
-    expect(imported.offers.map((o) => o.itemKey)).toEqual(
-      expect.arrayContaining(['anden-uge', 'denne-uge', 'importeret-vare']),
-    );
-  });
-
-  it('manual entry also writes only the current week', async () => {
-    const { household, scope } = await seedHouseholdWithTwoWeeks();
-    const otherBefore = scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers;
-
-    const added = await withRetry(() =>
-      addOffer(household.id, {
-        store: 'netto',
-        itemKey: 'manuel-vare',
-        label: 'Manuel vare',
-        priceOre: 1295,
-        validFrom: '2026-12-14',
-        validTo: '2026-12-20',
-      }),
-    );
-    expect(added.ok).toBe(true);
-    expect(scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers).toBe(otherBefore);
-
-    const currentOffers = parseStoredOffers(
-      scope.weeks.getByYearWeek(year, week)?.offers ?? '',
-    ).offers;
-    expect(currentOffers.map((o) => o.itemKey)).toEqual(
-      expect.arrayContaining(['denne-uge', 'manuel-vare']),
-    );
-    expect(currentOffers.map((o) => o.itemKey)).not.toContain('anden-uge');
-  });
-
-  it('a locked current week rejects import and manual entry without writing anywhere', async () => {
-    const { household, scope } = await seedHouseholdWithTwoWeeks('locked');
-    const otherBefore = scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers;
-    const currentBefore = scope.weeks.getByYearWeek(year, week)?.offers;
-    const weekCountBefore = scope.weeks.list().length;
-
-    const imported = await withRetry(() =>
-      importOffers(household.id, JSON.stringify([validOfferJson()])),
-    );
-    expect(imported.ok).toBe(false);
-    if (imported.ok) throw new Error('expected failure');
-    expect(imported.errors.join('\n')).toContain('låst');
-
-    const added = await withRetry(() =>
-      addOffer(household.id, {
-        store: 'lidl',
-        itemKey: 'kylling',
-        label: 'Hel kylling',
-        priceOre: 3995,
-        validFrom: '2026-12-14',
-        validTo: '2026-12-20',
-      }),
-    );
-    expect(added.ok).toBe(false);
-    if (added.ok) throw new Error('expected failure');
-    expect(added.errors.join('\n')).toContain('låst');
-
-    expect(scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers).toBe(otherBefore);
-    expect(scope.weeks.getByYearWeek(year, week)?.offers).toBe(currentBefore);
-    expect(scope.weeks.list()).toHaveLength(weekCountBefore);
-  });
-
-  it('import creates the current ISO week row when missing and touches no other week', async () => {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 3 ny ugehusstand');
-    const scope = withHousehold(household.id);
-    const otherOffer = makeOffer({
-      itemKey: 'anden-uge',
-      label: 'Anden uge',
-      sourceId: 'round3-anden-uge',
-    });
-    scope.weeks.create({
-      year: otherYearWeek.year,
-      week_number: otherYearWeek.week,
-      offers: JSON.stringify([otherOffer]),
-    });
-    const otherBefore = scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers;
-
-    const imported = await withRetry(() =>
-      importOffers(
-        household.id,
-        JSON.stringify([
-          validOfferJson({ itemKey: 'importeret-vare', label: 'Importeret vare', sourceId: 'round3-importeret' }),
-        ]),
-      ),
-    );
-    expect(imported.ok).toBe(true);
-    expect(scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers).toBe(otherBefore);
-
-    const created = scope.weeks.getByYearWeek(year, week);
-    expect(created).not.toBeNull();
-    const currentOffers = parseStoredOffers(created?.offers ?? '').offers;
-    expect(currentOffers.map((o) => o.itemKey)).toEqual(['importeret-vare']);
-  });
-});
-
-/* ───────── Round 3, fund 2: household selected explicitly, never by index ───────── */
-
-describe('round 3 fund 2: household is selected explicitly, never by index', () => {
-  /* Round 5 (fund 6): explicit week (Date frozen at NOW) — see round 3
-     fund 1 above. */
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
+describe('household is selected explicitly, never by index', () => {
   async function seedTwoHouseholds() {
     await migrateWithRetry();
     const a = createHousehold('Husstand A');
     const b = createHousehold('Husstand B');
-    const { year: y, week: w } = isoWeekAndYear(NOW);
-    const aOffer = makeOffer({ itemKey: 'a-vare', label: 'A tilbud', sourceId: 'round3-a' });
-    const bOffer = makeOffer({ itemKey: 'b-vare', label: 'B tilbud', sourceId: 'round3-b' });
-    withHousehold(a.id).weeks.create({ year: y, week_number: w, offers: JSON.stringify([aOffer]) });
-    withHousehold(b.id).weeks.create({ year: y, week_number: w, offers: JSON.stringify([bOffer]) });
-    return { a, b, y, w };
+    seedOfferRecord(a.id, makeOffer({ itemKey: 'a-vare', label: 'A tilbud', sourceId: 'round3-a' }));
+    seedOfferRecord(b.id, makeOffer({ itemKey: 'b-vare', label: 'B tilbud', sourceId: 'round3-b' }));
+    return { a, b };
   }
 
   function offersSnapshot(aId: string, bId: string): string {
-    return JSON.stringify(
-      [aId, bId].map((id) => withHousehold(id).weeks.list().map((weekRow) => weekRow.offers)),
-    );
+    return JSON.stringify([aId, bId].map((id) => withHousehold(id).offers.list()));
   }
 
   it('resolveHouseholdSelection: 0 none, 1 the sole household, several only an explicit valid id', () => {
@@ -814,7 +666,7 @@ describe('round 3 fund 2: household is selected explicitly, never by index', () 
   });
 
   it('/tilbud?husstand=B shows B offers and writes in B; without parameter shows chooser and writes nothing', async () => {
-    const { a, b, y, w } = await seedTwoHouseholds();
+    const { a, b } = await seedTwoHouseholds();
 
     const treeB = await withRetry(() =>
       TilbudPage({ searchParams: Promise.resolve({ husstand: b.id }) }),
@@ -826,7 +678,7 @@ describe('round 3 fund 2: household is selected explicitly, never by index', () 
     expect(initialOffers.map((o) => o.label)).toEqual(['B tilbud']);
 
     /* What the editor submits: the household id it was handed by the page. */
-    const aBefore = withHousehold(a.id).weeks.getByYearWeek(y, w)?.offers;
+    const aBefore = JSON.stringify(withHousehold(a.id).offers.list());
     const written = await withRetry(() =>
       importOffers(
         String(editors[0].props?.householdId ?? ''),
@@ -836,9 +688,10 @@ describe('round 3 fund 2: household is selected explicitly, never by index', () 
       ),
     );
     expect(written.ok).toBe(true);
-    const bAfter = parseStoredOffers(withHousehold(b.id).weeks.getByYearWeek(y, w)?.offers ?? '').offers;
-    expect(bAfter.map((o) => o.itemKey)).toEqual(expect.arrayContaining(['b-vare', 'b-ny']));
-    expect(withHousehold(a.id).weeks.getByYearWeek(y, w)?.offers).toBe(aBefore);
+    expect(listOffers(b.id).map((o) => o.itemKey)).toEqual(
+      expect.arrayContaining(['b-vare', 'b-ny']),
+    );
+    expect(JSON.stringify(withHousehold(a.id).offers.list())).toBe(aBefore);
 
     const beforeRender = offersSnapshot(a.id, b.id);
     const treeNone = await withRetry(() => TilbudPage({ searchParams: Promise.resolve({}) }));
@@ -895,208 +748,9 @@ describe('round 3 fund 2: household is selected explicitly, never by index', () 
   });
 });
 
-/* ───────── Round 4, fund 1: removal hits only the current ISO week ───────── */
+/* ───────── Danish calendar day governs status and week ───────── */
 
-describe('round 4 fund 1: Fjern writes only to the current ISO week', () => {
-  /* Round 5 (fund 6): explicit week — Date is frozen at NOW (2026-12-13,
-     ISO week 50) so the seeded "current" week and the week the actions
-     compute internally can never straddle a week boundary mid-run.
-     Only Date is faked; timers stay real for withRetry. */
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-  const { year, week } = isoWeekAndYear(NOW);
-  const otherYearWeek = { year: year - 1, week: 1 };
-
-  async function seedSameOfferInTwoWeeks(currentStatus: 'new' | 'locked' = 'new') {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 4 fjern-husstand');
-    const scope = withHousehold(household.id);
-    const shared = makeOffer({ sourceId: 'round4-shared' });
-    scope.weeks.create({
-      year: otherYearWeek.year,
-      week_number: otherYearWeek.week,
-      offers: JSON.stringify([shared]),
-    });
-    scope.weeks.create({
-      year,
-      week_number: week,
-      status: currentStatus,
-      offers: JSON.stringify([shared]),
-    });
-    return { household, scope, shared };
-  }
-
-  function identityOf(offer: Offer) {
-    return {
-      store: offer.store,
-      itemKey: offer.itemKey,
-      validFrom: offer.validFrom,
-      validTo: offer.validTo,
-    };
-  }
-
-  it('removing in the current week leaves the other week byte-identical', async () => {
-    const { household, scope, shared } = await seedSameOfferInTwoWeeks();
-    const otherBefore = scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers;
-
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(shared)));
-    expect(removed.ok).toBe(true);
-
-    expect(scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers).toBe(
-      otherBefore,
-    );
-    const currentOffers = parseStoredOffers(scope.weeks.getByYearWeek(year, week)?.offers ?? '').offers;
-    expect(currentOffers.map((o) => offerIdentity(o))).not.toContain(offerIdentity(shared));
-    /* Round 6 fund 2: the flattened read no longer resurrects the other
-       week's untouched copy — the removal tombstone in the current week
-       hides that identity, so the list and Fjern talk about the same post. */
-    if (!removed.ok) throw new Error('expected ok');
-    expect(removed.offers.map((o) => offerIdentity(o))).not.toContain(offerIdentity(shared));
-  });
-
-  /* Round 7 fund 2 supersedes the original expectation here: a post that
-     only exists in another week is shown by the flattened read, so Fjern
-     must work on it — via a tombstone in the current week (the only row
-     written), leaving the other week byte-identical. */
-  it('removing an offer that only exists in another week tombstones it in the current week; the other week stays byte-identical', async () => {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 4 fjern-anden-uge');
-    const scope = withHousehold(household.id);
-    const otherOnly = makeOffer({ itemKey: 'kun-anden-uge', sourceId: 'round4-other-only' });
-    scope.weeks.create({
-      year: otherYearWeek.year,
-      week_number: otherYearWeek.week,
-      offers: JSON.stringify([otherOnly]),
-    });
-    scope.weeks.create({ year, week_number: week, offers: JSON.stringify([]) });
-    const otherBefore = scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers;
-
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(otherOnly)));
-    expect(removed.ok).toBe(true);
-    if (!removed.ok) throw new Error('expected ok');
-    expect(removed.offers.map((o) => offerIdentity(o))).not.toContain(offerIdentity(otherOnly));
-    expect(scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers).toBe(
-      otherBefore,
-    );
-    const reread = collectWeekOffersDetailed(scope.weeks.list(), NOW);
-    expect(reread.offers.map((o) => offerIdentity(o))).not.toContain(offerIdentity(otherOnly));
-  });
-
-  it('a locked current week rejects removal without writing anywhere', async () => {
-    const { household, scope, shared } = await seedSameOfferInTwoWeeks('locked');
-    const otherBefore = scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers;
-    const currentBefore = scope.weeks.getByYearWeek(year, week)?.offers;
-
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(shared)));
-    expect(removed.ok).toBe(false);
-    if (removed.ok) throw new Error('expected failure');
-    expect(removed.errors.join('\n')).toContain('låst');
-    expect(scope.weeks.getByYearWeek(otherYearWeek.year, otherYearWeek.week)?.offers).toBe(
-      otherBefore,
-    );
-    expect(scope.weeks.getByYearWeek(year, week)?.offers).toBe(currentBefore);
-  });
-});
-
-/* ───────── Round 4, fund 2: import never clobbers price or importedAt ───────── */
-
-describe('round 4 fund 2: field-wise merge preserves price and importedAt', () => {
-  /* Round 5 (fund 6): explicit week (Date frozen at NOW) — see round 3
-     fund 1 above. */
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-  it('an incoming null price keeps the existing (manual) price', () => {
-    const manual = makeOffer({ source: 'manual', provenance: 'user-entered', priceOre: 2795 });
-    const priceless = makeOffer({ priceOre: null, label: 'Hel kylling' });
-    const merged = mergeOffers([manual], [priceless]);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].priceOre).toBe(2795);
-  });
-
-  it('an incoming missing (undefined) price keeps the existing price', () => {
-    const existing = makeOffer({ priceOre: 3995 });
-    const incoming = { ...makeOffer(), priceOre: undefined } as unknown as Offer;
-    const merged = mergeOffers([existing], [incoming]);
-    expect(merged[0].priceOre).toBe(3995);
-  });
-
-  it('a real incoming price still wins (correction)', () => {
-    const merged = mergeOffers([makeOffer({ priceOre: 3995 })], [makeOffer({ priceOre: 3495 })]);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].priceOre).toBe(3495);
-  });
-
-  it('importedAt is preserved on re-import of the same identity', () => {
-    const first = makeOffer({ importedAt: '2026-12-13T09:00:00.000Z' });
-    const reimported = makeOffer({ importedAt: '2026-12-13T18:45:00.000Z', priceOre: 3495 });
-    const merged = mergeOffers([first], [reimported]);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].importedAt).toBe('2026-12-13T09:00:00.000Z');
-    expect(merged[0].priceOre).toBe(3495);
-  });
-
-  it('only a new identity gets its own (fresh) importedAt', () => {
-    const fresh = makeOffer({
-      itemKey: 'ny-vare',
-      sourceId: 'round4-fresh',
-      importedAt: '2026-12-13T18:45:00.000Z',
-    });
-    const merged = mergeOffers([makeOffer()], [fresh]);
-    const kept = merged.find((o) => o.itemKey === 'ny-vare');
-    expect(kept?.importedAt).toBe('2026-12-13T18:45:00.000Z');
-  });
-
-  it('through the actions: a priceless re-import keeps the manual price and the first importedAt', async () => {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 4 merge-husstand');
-    const scope = withHousehold(household.id);
-    const { year: y, week: w } = isoWeekAndYear(NOW);
-    scope.weeks.create({ year: y, week_number: w });
-
-    const added = await withRetry(() =>
-      addOffer(household.id, {
-        store: 'lidl',
-        itemKey: 'kylling',
-        label: 'Hel kylling',
-        priceOre: 3995,
-        validFrom: '2026-12-14',
-        validTo: '2026-12-20',
-      }),
-    );
-    expect(added.ok).toBe(true);
-    const manualStamp = (added.ok ? added.offers : []).find((o) => o.itemKey === 'kylling')?.importedAt;
-    expect(manualStamp).toBeTruthy();
-
-    /* Same identity, no price, no importedAt in the JSON (validateImport
-       stamps a fresh one) — the stored row must not change price or stamp. */
-    const priceless = validOfferJson({ priceOre: undefined, importedAt: undefined });
-    delete priceless.priceOre;
-    delete priceless.importedAt;
-    const imported = await withRetry(() =>
-      importOffers(household.id, JSON.stringify([priceless])),
-    );
-    expect(imported.ok).toBe(true);
-
-    const stored = parseStoredOffers(scope.weeks.getByYearWeek(y, w)?.offers ?? '').offers;
-    expect(stored).toHaveLength(1);
-    expect(stored[0].priceOre).toBe(3995);
-    expect(stored[0].importedAt).toBe(manualStamp);
-  });
-});
-
-/* ───────── Round 4, fund 3: Danish calendar day governs status and week ───────── */
-
-describe('round 4 fund 3: Danish day (Europe/Copenhagen), not UTC', () => {
+describe('Danish day (Europe/Copenhagen), not UTC', () => {
   /* 2026-10-24T22:30Z is 00:30 CEST on Sunday 2026-10-25 — the night the
      clocks go back. The UTC day is still the 24th. */
   const dstStartNight = new Date('2026-10-24T22:30:00.000Z');
@@ -1126,28 +780,29 @@ describe('round 4 fund 3: Danish day (Europe/Copenhagen), not UTC', () => {
   });
 });
 
-/* ───────── Round 4, fund 4: no household is created by a GET ───────── */
+/* ───────── No household is created by a GET ───────── */
 
-describe('round 4 fund 4: /tilbud creates no household on GET', () => {
+describe('/tilbud creates no household on GET', () => {
   it('with zero households the page shows the neutral state with a /setup link and writes nothing', async () => {
     await migrateWithRetry();
     expect(listHouseholds()).toHaveLength(0);
 
-    /* Round 5 (fund 3): weeks rows are counted too, before/after render —
-       migrate() may run, but no household or week rows are created. */
-    const countWeeks = (): number =>
-      (getDb().$client.prepare('SELECT COUNT(*) AS c FROM weeks').get() as { c: number }).c;
-    const weeksBefore = countWeeks();
+    const countRows = (table: string): number =>
+      (getDb().$client.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c;
+    const weeksBefore = countRows('weeks');
+    const offersBefore = countRows('offers');
     expect(weeksBefore).toBe(0);
+    expect(offersBefore).toBe(0);
 
     const tree = await withRetry(() => TilbudPage({ searchParams: Promise.resolve({}) }));
     const elements = collectElements(tree);
     expect(elementsNamed(elements, 'OfferEditor')).toHaveLength(0);
     expect(anchorHrefs(elements)).toContain('/setup');
 
-    /* The GET itself created no household row and no week rows. */
+    /* The GET itself created no household, week or offer rows. */
     expect(listHouseholds()).toHaveLength(0);
-    expect(countWeeks()).toBe(weeksBefore);
+    expect(countRows('weeks')).toBe(weeksBefore);
+    expect(countRows('offers')).toBe(offersBefore);
   });
 
   it('the page source no longer calls ensureHousehold', () => {
@@ -1155,80 +810,46 @@ describe('round 4 fund 4: /tilbud creates no household on GET', () => {
     expect(source).not.toContain('ensureHousehold');
     expect(source).toContain("selection.kind === 'none'");
     expect(source).toContain('href="/setup"');
-    /* Round 5 (fund 3): the comment promises only that no household/week
-       rows are created — migrate() still runs on this GET. */
+    /* The comment promises only that no household/week rows are created —
+       migrate() still runs on this GET. */
     expect(source).toContain('ingen husstands-/ugerækker oprettes');
     expect(source).not.toContain('no database write happens here');
   });
 });
 
-/* ───────── Round 5, fund 1: a manual entry keeps its provenance on merge ───────── */
+/* ───────── An empty import is refused and writes nothing ───────── */
 
-describe('round 5 fund 1: merge preserves user-entered source/provenance', () => {
-  it('an imported offer merging into a manual one does not re-stamp source/provenance', () => {
-    const manual = makeOffer({
-      source: 'manual',
-      provenance: 'user-entered',
-      sourceId: 'manual:round5-1',
-      priceOre: 2795,
-      importedAt: '2026-12-13T09:00:00.000Z',
-    });
-    const incoming = makeOffer({
-      priceOre: 3495,
-      label: 'Hel kylling, rettet pris',
-      importedAt: '2026-12-13T18:45:00.000Z',
-    });
-    const merged = mergeOffers([manual], [incoming]);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].source).toBe('manual');
-    expect(merged[0].provenance).toBe('user-entered');
-    /* The import still lands its corrections, and importedAt is kept. */
-    expect(merged[0].priceOre).toBe(3495);
-    expect(merged[0].label).toBe('Hel kylling, rettet pris');
-    expect(merged[0].importedAt).toBe('2026-12-13T09:00:00.000Z');
+describe('empty import is rejected', () => {
+  it('validateImport rejects [] (array, JSON text and { offers: [] }) with a clear message', () => {
+    for (const empty of [[], '[]', { offers: [] }, '{"offers":[]}'] as const) {
+      const result = validateImport(empty, { now: NOW });
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error('expected failure');
+      expect(result.errors.join('\n')).toContain('tom import');
+      expect(result.errors.join('\n')).toContain('mindst ét tilbud');
+    }
   });
 
-  it('through the actions: importing over a manual entry keeps manual source/provenance', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 5 proveniens-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
+  it('importOffers with [] fails and writes no offers', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Tom-import-husstand');
+    const scope = withHousehold(household.id);
 
-      const added = await withRetry(() =>
-        addOffer(household.id, {
-          store: 'lidl',
-          itemKey: 'kylling',
-          label: 'Hel kylling',
-          priceOre: 3995,
-          validFrom: '2026-12-14',
-          validTo: '2026-12-20',
-        }),
-      );
-      expect(added.ok).toBe(true);
+    const result = await withRetry(() => importOffers(household.id, '[]'));
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected failure');
+    expect(result.errors.join('\n')).toContain('tom import');
+    expect(result.errors.join('\n')).toContain('mindst ét tilbud');
 
-      const imported = await withRetry(() =>
-        importOffers(household.id, JSON.stringify([validOfferJson({ priceOre: 3495 })])),
-      );
-      expect(imported.ok).toBe(true);
-
-      const stored = parseStoredOffers(scope.weeks.getByYearWeek(y, w)?.offers ?? '').offers;
-      expect(stored).toHaveLength(1);
-      expect(stored[0].source).toBe('manual');
-      expect(stored[0].provenance).toBe('user-entered');
-      expect(stored[0].priceOre).toBe(3495);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(scope.offers.list()).toHaveLength(0);
+    expect(scope.weeks.list()).toHaveLength(0);
   });
 });
 
-/* ───────── Round 5, fund 2: one Danish week calculation for both paths ───────── */
+/* ───────── Danish week agreement, pinned to UTC ───────── */
 
-describe('round 5 fund 2: browserstate and tilbud agree on the Danish week', () => {
-  /* Round 6 fund 4: pin the process timezone to UTC for this suite. On a
+describe('browserstate and tilbud agree on the Danish week', () => {
+  /* Pin the process timezone to UTC for this suite. On a
      Europe/Copenhagen host the old local-time week calculation and the
      Danish one give the same answer, so without the pin this test cannot
      catch a regression that stops delegating — under UTC the local day
@@ -1271,438 +892,450 @@ describe('round 5 fund 2: browserstate and tilbud agree on the Danish week', () 
   });
 });
 
-/* ───────── Round 5, fund 4: the write path never deletes items it cannot parse ───────── */
+/* ───────── Migration 0002 + backfill from weeks.offers ───────── */
 
-describe('round 5 fund 4: serialize preserves invalid stored items and reports them skipped', () => {
-  const invalidRaw = {
-    ...validOfferJson({
+describe('migration and backfill: mixed valid/invalid blob becomes table rows', () => {
+  it('migrate() backfills the valid posts, preserves unknown fields in raw_json, leaves weeks.offers unchanged, and a second run inserts nothing', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Backfill-husstand');
+    const scope = withHousehold(household.id);
+
+    const validWithNote = { ...validOfferJson(), note: 'bevar mig', flyerDay: 'man' };
+    const invalid = validOfferJson({
       itemKey: 'tofu',
       label: 'Tofu',
       priceOre: 0,
-      sourceId: 'round5-tofu-bad',
-      validFrom: '2026-12-13',
-      validTo: '2026-12-19',
-    }),
-    note: 'bevares uændret',
-  };
-
-  it('serializeStoredOffers writes invalid items back unchanged and detailed reports skipped', () => {
-    const valid = validOfferJson({ validFrom: '2026-12-13', validTo: '2026-12-19' });
-    const existingRaw = JSON.stringify({
-      lidl: { live: true, day: '', count: 2, items: [valid, invalidRaw] },
+      sourceId: 'backfill-tofu-bad',
     });
-
-    const detailed = serializeStoredOffersDetailed([makeOffer({ validFrom: '2026-12-13', validTo: '2026-12-19' })], existingRaw);
-    expect(detailed.skipped).toBe(1);
-
-    const parsed = JSON.parse(detailed.raw) as {
-      lidl: { items: Array<Record<string, unknown>> };
-    };
-    expect(parsed.lidl.items).toHaveLength(2);
-    expect(parsed.lidl.items).toContainEqual(invalidRaw);
-    expect(
-      parsed.lidl.items.find((item) => item.itemKey === 'kylling'),
-    ).toMatchObject({ itemKey: 'kylling', priceOre: 3995 });
-
-    /* The string form carries the same preserved raw item. */
-    expect(serializeStoredOffers([makeOffer()], existingRaw)).toContain('tofu');
-    expect(serializeStoredOffers([makeOffer()], existingRaw)).toContain('bevares uændret');
-  });
-
-  it('a store holding only an invalid item keeps it instead of being emptied', () => {
-    const existingRaw = JSON.stringify({
-      netto: { live: true, day: '', count: 1, items: [invalidRaw] },
+    const blob = JSON.stringify({
+      lidl: { live: true, day: '', count: 2, items: [validWithNote, invalid] },
     });
-    const detailed = serializeStoredOffersDetailed([makeOffer()], existingRaw);
-    expect(detailed.skipped).toBe(1);
-    const parsed = JSON.parse(detailed.raw) as {
-      netto: { items: Array<Record<string, unknown>> };
-    };
-    expect(parsed.netto.items).toEqual([invalidRaw]);
-  });
+    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    expect(scope.weeks.getByYearWeek(2026, 51)?.offers).toBe(blob);
+    expect(scope.offers.list()).toHaveLength(0);
 
-  it('through the actions: importing another offer leaves the invalid stored item untouched', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 5 bevar-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      const valid = validOfferJson({ validFrom: '2026-12-13', validTo: '2026-12-19' });
-      scope.weeks.create({
-        year: y,
-        week_number: w,
-        offers: JSON.stringify({
-          lidl: { live: true, day: '', count: 2, items: [valid, invalidRaw] },
-        }),
-      });
+    /* Simulate a pre-backfill database: the marker from the first migrate
+       (run on the empty database) is removed, so the next migrate() runs
+       the backfill against the seeded blob. */
+    getDb()
+      .$client.prepare("DELETE FROM _migrations WHERE version = 'backfill-offers-v1'")
+      .run();
 
-      const imported = await withRetry(() =>
-        importOffers(
-          household.id,
-          JSON.stringify([
-            validOfferJson({
-              store: 'rema',
-              itemKey: 'ny-vare',
-              label: 'Ny vare',
-              sourceId: 'round5-ny-vare',
-            }),
-          ]),
-        ),
-      );
-      expect(imported.ok).toBe(true);
+    const applied = migrate();
+    expect(applied.applied).toHaveLength(0);
 
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      const storedItems = (
-        JSON.parse(storedRaw) as { lidl: { items: Array<Record<string, unknown>> } }
-      ).lidl.items;
-      expect(storedItems).toContainEqual(invalidRaw);
+    const rows = scope.offers.list();
+    /* Round 9: the price-0 post is no longer dropped — it is preserved as
+       a NULL-price row (its bad price survives only inside raw_json). */
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      household_id: household.id,
+      store: 'lidl',
+      item_key: 'kylling',
+      label: 'Hel kylling',
+      price_ore: 3995,
+      valid_from: '2026-12-14',
+      valid_to: '2026-12-20',
+      imported_at: '2026-12-13T09:00:00.000Z',
+      source: 'json',
+      source_id: 'test-kylling-1',
+      provenance: 'user-imported',
+    });
+    expect(rows[1]).toMatchObject({
+      store: 'lidl',
+      item_key: 'tofu',
+      label: 'Tofu',
+      price_ore: null,
+    });
+    expect(JSON.parse(rows[1].raw_json ?? '{}').priceOre).toBe(0);
+    /* Unknown fields survive in raw_json, never lost. */
+    const rawParsed = JSON.parse(rows[0].raw_json ?? '{}') as Record<string, unknown>;
+    expect(rawParsed.note).toBe('bevar mig');
+    expect(rawParsed.flyerDay).toBe('man');
 
-      const reparsed = parseStoredOffers(storedRaw);
-      expect(reparsed.skipped).toBe(1);
-      expect(reparsed.offers.map((o) => o.itemKey)).toEqual(
-        expect.arrayContaining(['kylling', 'ny-vare']),
-      );
-      expect(reparsed.offers.map((o) => o.itemKey)).not.toContain('tofu');
-    } finally {
-      vi.useRealTimers();
-    }
+    /* The dead column is untouched by the backfill. */
+    expect(scope.weeks.getByYearWeek(2026, 51)?.offers).toBe(blob);
+
+    const marker = getDb()
+      .$client.prepare("SELECT version FROM _migrations WHERE version = 'backfill-offers-v1'")
+      .get();
+    expect(marker).toBeTruthy();
+
+    /* Idempotent: a second migrate() inserts nothing, and a direct
+       backfill call after the marker is the already-applied no-op
+       (round 4, fund 6) — households 0, nothing logged. */
+    migrate();
+    expect(scope.offers.list()).toHaveLength(2);
+    const direct = backfillOffersFromWeeks();
+    expect(direct).toEqual({
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+      households: 0,
+      skippedBecause: 'already-applied',
+    });
+    expect(scope.offers.list()).toHaveLength(2);
   });
 });
 
-/* ───────── Round 5, fund 5: an empty import is refused and writes nothing ───────── */
+/* ───────── Identity: upsert updates, new period inserts ───────── */
 
-describe('round 5 fund 5: empty import is rejected', () => {
-  it('validateImport rejects [] (array, JSON text and { offers: [] }) with a clear message', () => {
-    for (const empty of [[], '[]', { offers: [] }, '{"offers":[]}'] as const) {
-      const result = validateImport(empty, { now: NOW });
-      expect(result.ok).toBe(false);
-      if (result.ok) throw new Error('expected failure');
-      expect(result.errors.join('\n')).toContain('tom import');
-      expect(result.errors.join('\n')).toContain('mindst ét tilbud');
-    }
-  });
-
-  it('importOffers with [] fails and creates no current-week row', async () => {
+describe('offers identity: same store+item+period updates instead of duplicating', () => {
+  it('upsert on the same identity keeps one row (same id and created_at) with the corrected fields', async () => {
     await migrateWithRetry();
-    const household = createHousehold('Runde 5 tom-import-husstand');
+    const household = createHousehold('Identitet-husstand');
     const scope = withHousehold(household.id);
-    expect(scope.weeks.list()).toHaveLength(0);
 
-    const result = await withRetry(() => importOffers(household.id, '[]'));
-    expect(result.ok).toBe(false);
-    if (result.ok) throw new Error('expected failure');
-    expect(result.errors.join('\n')).toContain('tom import');
-    expect(result.errors.join('\n')).toContain('mindst ét tilbud');
-
-    expect(scope.weeks.list()).toHaveLength(0);
-  });
-});
-
-/* ───────── Round 6, fund 1: legacy `offers` never shadows the new buckets ───────── */
-
-describe('round 6 fund 1: legacy top-level offers is normalised away on write', () => {
-  it('serialize drops the legacy offers key and reading back shows the new post', () => {
-    const legacyOffer = makeOffer({
-      itemKey: 'gammel-vare',
-      label: 'Gammel vare',
-      sourceId: 'round6-gammel',
-    });
-    const existingRaw = JSON.stringify({ offers: [validOfferJson({ itemKey: 'gammel-vare', label: 'Gammel vare', sourceId: 'round6-gammel' })] });
-    const newOffer = makeOffer({
-      store: 'rema',
-      itemKey: 'ny-vare',
-      label: 'Ny vare',
-      sourceId: 'round6-ny',
-    });
-
-    const detailed = serializeStoredOffersDetailed([legacyOffer, newOffer], existingRaw);
-    const written = JSON.parse(detailed.raw) as Record<string, unknown>;
-    expect(Object.hasOwn(written, 'offers')).toBe(false);
-
-    const reparsed = parseStoredOffers(detailed.raw);
-    expect(reparsed.offers.map((o) => o.itemKey)).toEqual(
-      expect.arrayContaining(['gammel-vare', 'ny-vare']),
+    const first = scope.offers.upsert(makeNewOffer());
+    const second = scope.offers.upsert(
+      makeNewOffer({ price_ore: 3495, label: 'Hel kylling, rettet pris', imported_at: '2026-12-13T18:45:00.000Z' }),
     );
+
+    expect(scope.offers.list()).toHaveLength(1);
+    expect(second.id).toBe(first.id);
+    expect(second.created_at).toBe(first.created_at);
+    expect(second.price_ore).toBe(3495);
+    expect(second.label).toBe('Hel kylling, rettet pris');
+    /* Round 9: imported_at is preserved on the same identity (the old
+       mergeOffers rule) — a re-import does not restamp it. */
+    expect(second.imported_at).toBe(first.imported_at);
+    expect(second.imported_at).toBe('2026-12-13T09:00:00.000Z');
   });
 
-  it('preserved invalid buckets named constructor/toString survive (Object.hasOwn, not `in`)', () => {
-    for (const bucket of ['constructor', 'toString'] as const) {
-      const invalid = validOfferJson({
-        store: bucket,
-        priceOre: 0,
-        sourceId: `round6-${bucket}`,
-      });
-      const detailed = serializeStoredOffersDetailed([], JSON.stringify([invalid]));
-      expect(detailed.skipped).toBe(1);
-      expect(detailed.raw).toContain(bucket);
-      expect(detailed.raw).toContain(`round6-${bucket}`);
-      const reparsed = parseStoredOffers(detailed.raw);
-      expect(reparsed.offers).toHaveLength(0);
-      expect(reparsed.skipped).toBe(1);
-    }
+  it('a different validity period is a new row', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Identitet-periode-husstand');
+    const scope = withHousehold(household.id);
+
+    scope.offers.upsert(makeNewOffer());
+    const later = scope.offers.upsert(
+      makeNewOffer({ valid_from: '2026-12-21', valid_to: '2026-12-27', price_ore: 4495, source_id: 'test-kylling-2' }),
+    );
+
+    expect(scope.offers.list()).toHaveLength(2);
+    expect(later.valid_from).toBe('2026-12-21');
   });
 
-  it('through the actions: saving into a legacy-shaped column keeps the new post visible', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 6 legacy-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      scope.weeks.create({
-        year: y,
-        week_number: w,
-        offers: JSON.stringify({
-          offers: [
-            validOfferJson({
-              itemKey: 'gammel-vare',
-              label: 'Gammel vare',
-              sourceId: 'round6-gammel',
-            }),
-          ],
-        }),
-      });
+  it('listValid returns only overlapping periods, newest valid_to first', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('ListValid-husstand');
+    const scope = withHousehold(household.id);
+    scope.offers.upsert(makeNewOffer());
+    scope.offers.upsert(
+      makeNewOffer({ item_key: 'tofu', source_id: 'lv-tofu', valid_from: '2026-11-01', valid_to: '2026-11-07' }),
+    );
 
-      const added = await withRetry(() =>
-        addOffer(household.id, {
-          store: 'rema',
-          itemKey: 'ny-vare',
-          label: 'Ny vare',
-          priceOre: 1995,
-          validFrom: '2026-12-14',
-          validTo: '2026-12-20',
-        }),
-      );
-      expect(added.ok).toBe(true);
-      if (!added.ok) throw new Error('expected ok');
-      expect(added.offers.map((o) => o.itemKey)).toEqual(
-        expect.arrayContaining(['gammel-vare', 'ny-vare']),
-      );
+    const valid = scope.offers.listValid('2026-12-14', '2026-12-20');
+    expect(valid.map((r) => r.item_key)).toEqual(['kylling']);
 
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      expect(Object.hasOwn(JSON.parse(storedRaw) as Record<string, unknown>, 'offers')).toBe(false);
-      const reparsed = parseStoredOffers(storedRaw);
-      expect(reparsed.offers.map((o) => o.itemKey)).toEqual(
-        expect.arrayContaining(['gammel-vare', 'ny-vare']),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
+    const all = scope.offers.list();
+    expect(all.map((r) => r.item_key)).toEqual(['kylling', 'tofu']);
   });
 });
 
-/* ───────── Round 6, fund 2: the current week shadows older weeks ───────── */
+/* ───────── Provenance: manual stays manual on import ───────── */
 
-describe('round 6 fund 2: current week post shadows older identical posts', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-  const { year, week } = isoWeekAndYear(NOW);
-  const olderYearWeek = { year: year - 1, week: 1 };
-
-  const olderOffer = makeOffer({
-    label: 'Ældre kylling',
-    priceOre: 2995,
-    importedAt: '2026-12-01T09:00:00.000Z',
-    sourceId: 'round6-aeldre',
-  });
-  const currentOffer = makeOffer({
-    label: 'Aktuel kylling',
-    priceOre: 3495,
-    importedAt: '2026-12-13T09:00:00.000Z',
-    sourceId: 'round6-aktuel',
-  });
-
-  it('collectWeekOffersDetailed shows one post: the current week wholesale', () => {
-    const weeks = [
-      { year: olderYearWeek.year, week_number: olderYearWeek.week, offers: JSON.stringify([olderOffer]) },
-      { year, week_number: week, offers: JSON.stringify([currentOffer]) },
-    ];
-    const detailed = collectWeekOffersDetailed(weeks, NOW);
-    expect(detailed.offers).toHaveLength(1);
-    expect(detailed.offers[0]).toMatchObject({
-      label: 'Aktuel kylling',
-      priceOre: 3495,
-      importedAt: '2026-12-13T09:00:00.000Z',
-      sourceId: 'round6-aktuel',
-    });
-    /* In ascending list order the plain collect also ends on the current
-       week's post alone. */
-    const plain = collectStoredOffersDetailed(weeks.map((w) => w.offers));
-    expect(plain.offers).toHaveLength(1);
-    expect(plain.offers[0].priceOre).toBe(3495);
-  });
-
-  it('the page list shows one post and Fjern removes exactly that one; the older week stays byte-identical', async () => {
+describe('provenance: a manual entry never becomes user-imported on import', () => {
+  it('repository upsert preserves user-entered source/provenance while landing the correction', async () => {
     await migrateWithRetry();
-    const household = createHousehold('Runde 6 skygge-husstand');
+    const household = createHousehold('Proveniens-husstand');
     const scope = withHousehold(household.id);
-    scope.weeks.create({
-      year: olderYearWeek.year,
-      week_number: olderYearWeek.week,
-      offers: JSON.stringify([olderOffer]),
-    });
-    scope.weeks.create({
-      year,
-      week_number: week,
-      offers: JSON.stringify([currentOffer]),
-    });
-    const olderBefore = scope.weeks.getByYearWeek(olderYearWeek.year, olderYearWeek.week)?.offers;
 
-    const tree = await withRetry(() => TilbudPage({ searchParams: Promise.resolve({}) }));
-    const editors = elementsNamed(collectElements(tree), 'OfferEditor');
-    expect(editors).toHaveLength(1);
-    const shown = editors[0].props?.initialOffers as Offer[];
-    expect(shown).toHaveLength(1);
-    expect(shown[0]).toMatchObject({ label: 'Aktuel kylling', priceOre: 3495 });
+    scope.offers.upsert(
+      makeNewOffer({ source: 'manual', provenance: 'user-entered', source_id: 'manual:1', price_ore: 2795 }),
+    );
+    const after = scope.offers.upsert(makeNewOffer({ price_ore: 3495, label: 'Hel kylling, rettet pris' }));
+
+    expect(scope.offers.list()).toHaveLength(1);
+    expect(after.source).toBe('manual');
+    expect(after.provenance).toBe('user-entered');
+    expect(after.price_ore).toBe(3495);
+    expect(after.label).toBe('Hel kylling, rettet pris');
+  });
+
+  it('through the actions: importing over a manual entry keeps manual source/provenance', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Proveniens-action-husstand');
+
+    const added = await withRetry(() =>
+      addOffer(household.id, {
+        store: 'lidl',
+        itemKey: 'kylling',
+        label: 'Hel kylling',
+        priceOre: 3995,
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      }),
+    );
+    expect(added.ok).toBe(true);
+
+    const imported = await withRetry(() =>
+      importOffers(household.id, JSON.stringify([validOfferJson({ priceOre: 3495 })])),
+    );
+    expect(imported.ok).toBe(true);
+
+    const rows = withHousehold(household.id).offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].source).toBe('manual');
+    expect(rows[0].provenance).toBe('user-entered');
+    expect(rows[0].price_ore).toBe(3495);
+  });
+});
+
+/* ───────── Deletion: household-scoped, hard delete ───────── */
+
+describe('offers.remove is household-scoped', () => {
+  it('removing A\'s post throws OwnershipError for B, returns false for a missing id, and leaves B untouched', async () => {
+    await migrateWithRetry();
+    const a = createHousehold('Slet-husstand A');
+    const b = createHousehold('Slet-husstand B');
+    const scopeA = withHousehold(a.id);
+    const scopeB = withHousehold(b.id);
+
+    const aRow = scopeA.offers.upsert(makeNewOffer({ price_ore: 1111 }));
+    const bRow = scopeB.offers.upsert(makeNewOffer({ price_ore: 2222 }));
+
+    expect(() => scopeB.offers.remove(aRow.id)).toThrow(OwnershipError);
+    expect(scopeA.offers.list().map((r) => r.id)).toEqual([aRow.id]);
+
+    expect(scopeA.offers.remove('findes-ikke')).toBe(false);
+
+    expect(scopeA.offers.remove(aRow.id)).toBe(true);
+    expect(scopeA.offers.list()).toHaveLength(0);
+    /* B's identical-identity row is untouched. */
+    expect(scopeB.offers.list().map((r) => r.id)).toEqual([bRow.id]);
+    expect(scopeB.offers.list()[0].price_ore).toBe(2222);
+  });
+
+  it('through the actions: removeOffer by identity deletes the row; removing again fails cleanly', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Slet-action-husstand');
+
+    const added = await withRetry(() =>
+      addOffer(household.id, {
+        store: 'lidl',
+        itemKey: 'kylling',
+        label: 'Hel kylling',
+        priceOre: 3995,
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      }),
+    );
+    expect(added.ok).toBe(true);
+    expect(withHousehold(household.id).offers.list()).toHaveLength(1);
 
     const removed = await withRetry(() =>
       removeOffer(household.id, {
-        store: currentOffer.store,
-        itemKey: currentOffer.itemKey,
-        validFrom: currentOffer.validFrom,
-        validTo: currentOffer.validTo,
+        store: 'lidl',
+        itemKey: 'kylling',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
       }),
     );
     expect(removed.ok).toBe(true);
     if (!removed.ok) throw new Error('expected ok');
-    /* The post that was shown is gone from the returned list — the older
-       week's copy does not resurrect under a tombstone. */
     expect(removed.offers).toHaveLength(0);
+    expect(withHousehold(household.id).offers.list()).toHaveLength(0);
 
-    const currentStored = parseStoredOffers(scope.weeks.getByYearWeek(year, week)?.offers ?? '').offers;
-    expect(currentStored.map((o) => offerIdentity(o))).not.toContain(offerIdentity(currentOffer));
-    /* Round 4 invariant preserved: the older row is never rewritten. */
-    expect(scope.weeks.getByYearWeek(olderYearWeek.year, olderYearWeek.week)?.offers).toBe(olderBefore);
+    const again = await withRetry(() =>
+      removeOffer(household.id, {
+        store: 'lidl',
+        itemKey: 'kylling',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      }),
+    );
+    expect(again.ok).toBe(false);
+    if (again.ok) throw new Error('expected failure');
+    expect(again.errors.join('\n')).toContain('ikke fundet');
   });
 });
 
-/* ───────── Round 6, fund 3: skipped reaches the result and the UI ───────── */
+/* ───────── The new write path never touches weeks.offers ───────── */
 
-describe('round 6 fund 3: skipped is reported, shown, and corrupt raw text preserved', () => {
-  const invalidRaw = {
-    ...validOfferJson({
-      itemKey: 'tofu',
-      label: 'Tofu',
-      priceOre: 0,
-      sourceId: 'round6-tofu-bad',
-      validFrom: '2026-12-13',
-      validTo: '2026-12-19',
-    }),
-    note: 'bevares uændret',
-  };
-
-  it('a wholly unreadable column counts as one skipped value', () => {
-    expect(parseStoredOffers('det er ikke json {')).toEqual({ offers: [], skipped: 1 });
-    expect(parseStoredOffers('42')).toEqual({ offers: [], skipped: 1 });
-    expect(parseStoredOffers('')).toEqual({ offers: [], skipped: 0 });
-  });
-
-  it('through the actions: an invalid stored item reports skipped: 1 and stays in the column', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 6 skipped-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      scope.weeks.create({
-        year: y,
-        week_number: w,
-        offers: JSON.stringify({
-          lidl: {
-            live: true,
-            day: '',
-            count: 2,
-            items: [validOfferJson({ validFrom: '2026-12-13', validTo: '2026-12-19' }), invalidRaw],
-          },
-        }),
-      });
-
-      const imported = await withRetry(() =>
-        importOffers(
-          household.id,
-          JSON.stringify([
-            validOfferJson({ store: 'rema', itemKey: 'ny-vare', label: 'Ny vare', sourceId: 'round6-ny-vare' }),
-          ]),
-        ),
-      );
-      expect(imported.ok).toBe(true);
-      if (!imported.ok) throw new Error('expected ok');
-      expect(imported.skipped).toBe(1);
-      expect(imported.offers.map((o) => o.itemKey)).toEqual(
-        expect.arrayContaining(['kylling', 'ny-vare']),
-      );
-
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      const lidlItems = (JSON.parse(storedRaw) as { lidl: { items: Array<Record<string, unknown>> } }).lidl.items;
-      expect(lidlItems).toContainEqual(invalidRaw);
-      expect(parseStoredOffers(storedRaw).skipped).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('through the actions: a corrupt column is preserved and reported, not overwritten silently', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 6 korrupt-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      scope.weeks.create({ year: y, week_number: w, offers: 'det er ikke json {' });
-
-      const imported = await withRetry(() =>
-        importOffers(household.id, JSON.stringify([validOfferJson()])),
-      );
-      expect(imported.ok).toBe(true);
-      if (!imported.ok) throw new Error('expected ok');
-      expect(imported.skipped).toBe(1);
-      expect(imported.offers.map((o) => o.itemKey)).toContain('kylling');
-
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      expect(storedRaw).toContain('det er ikke json');
-      const reparsed = parseStoredOffers(storedRaw);
-      expect(reparsed.skipped).toBe(1);
-      expect(reparsed.offers.map((o) => o.itemKey)).toContain('kylling');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('the page hands the skipped count to the editor, and the editor displays it', async () => {
+describe('weeks.offers is dead data for the new write path', () => {
+  it('add/import/remove leave every weeks row byte-identical and create no week rows', async () => {
     await migrateWithRetry();
-    const household = createHousehold('Runde 6 skipped-ui-husstand');
+    const household = createHousehold('Ugerækker-urørt-husstand');
     const scope = withHousehold(household.id);
-    const { year: y, week: w } = isoWeekAndYear(NOW);
-    scope.weeks.create({
-      year: y,
-      week_number: w,
-      offers: JSON.stringify({
-        lidl: {
-          live: true,
-          day: '',
-          count: 2,
-          items: [validOfferJson({ validFrom: '2026-12-13', validTo: '2026-12-19' }), invalidRaw],
-        },
+
+    const blob = JSON.stringify({ lidl: { live: true, day: 'man', count: 1, items: [validOfferJson()] } });
+    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    const snapshot = () => scope.weeks.list().map((w) => `${w.year}/${w.week_number}:${w.offers}`);
+    const before = snapshot();
+
+    const added = await withRetry(() =>
+      addOffer(household.id, {
+        store: 'rema',
+        itemKey: 'salsiccia',
+        label: 'Salsiccia',
+        priceOre: 2795,
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
       }),
-    });
+    );
+    expect(added.ok).toBe(true);
+    expect(snapshot()).toEqual(before);
 
-    const tree = await withRetry(() => TilbudPage({ searchParams: Promise.resolve({}) }));
-    const editors = elementsNamed(collectElements(tree), 'OfferEditor');
-    expect(editors).toHaveLength(1);
-    expect(editors[0].props?.initialSkipped).toBe(1);
-    const shown = editors[0].props?.initialOffers as Offer[];
-    expect(shown.map((o) => o.itemKey)).toEqual(['kylling']);
+    const imported = await withRetry(() =>
+      importOffers(household.id, JSON.stringify([validOfferJson({ itemKey: 'ny-vare', sourceId: 'urørt-ny' })])),
+    );
+    expect(imported.ok).toBe(true);
+    expect(snapshot()).toEqual(before);
 
+    const removed = await withRetry(() =>
+      removeOffer(household.id, {
+        store: 'rema',
+        itemKey: 'salsiccia',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      }),
+    );
+    expect(removed.ok).toBe(true);
+    expect(snapshot()).toEqual(before);
+    expect(scope.weeks.list()).toHaveLength(1);
+  });
+
+  it('actions create no week row when the household has none', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Ingen-ugerække-husstand');
+    const scope = withHousehold(household.id);
+    expect(scope.weeks.list()).toHaveLength(0);
+
+    const added = await withRetry(() =>
+      addOffer(household.id, {
+        store: 'lidl',
+        itemKey: 'kylling',
+        label: 'Hel kylling',
+        priceOre: 3995,
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      }),
+    );
+    expect(added.ok).toBe(true);
+    expect(scope.weeks.list()).toHaveLength(0);
+    expect(scope.offers.list()).toHaveLength(1);
+  });
+});
+
+/* ───────── /uge/start plan path: removed offer, zero current, no demo ───────── */
+
+describe('/uge/start plan path reads listValid from the same table as /tilbud', () => {
+  it('after removing the only offer there are 0 current offers in the plan path (no demo fallback)', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Planvej-husstand');
+    const scope = withHousehold(household.id);
+    /* The planned week (46), not today: status is measured against it. */
+    const { from, to } = plannedWeekRange(46);
+
+    seedOfferRecord(
+      household.id,
+      makeOffer({ validFrom: from, validTo: to, sourceId: 'plan-current' }),
+    );
+
+    const before = scope.offers.listValid(from, to).map(offerFromRecord);
+    expect(summarizeOffers(before, { from, to }).current).toHaveLength(1);
+    const liveBefore = offersFromRealOffers(before, { from, to });
+    expect(Object.values(liveBefore).some((entry) => entry.live)).toBe(true);
+
+    const removed = await withRetry(() =>
+      removeOffer(household.id, {
+        store: 'lidl',
+        itemKey: 'kylling',
+        validFrom: from,
+        validTo: to,
+      }),
+    );
+    expect(removed.ok).toBe(true);
+
+    const after = scope.offers.listValid(from, to).map(offerFromRecord);
+    expect(after).toHaveLength(0);
+    expect(summarizeOffers(after, { from, to }).current).toEqual([]);
+    const liveAfter = offersFromRealOffers(after, { from, to });
+    for (const entry of Object.values(liveAfter)) {
+      expect(entry.live).toBe(false);
+      expect(entry.count).toBe(0);
+    }
+    const clean = withRealOffers(seedWeek(46, setup0()), after, { from, to });
+    expect(selForWeek(clean)).toEqual([]);
+    expect(canGenerateFromOffers('avis', summarizeOffers(after, { from, to }).current.length)).toBe(false);
+  });
+
+  it('the page source reads offers.listValid and feeds the same offers to the plan seed', () => {
+    const source = fs.readFileSync(
+      path.join(process.cwd(), 'app', 'uge', 'start', 'page.tsx'),
+      'utf8',
+    );
+    expect(source).toContain('.offers.listValid(fetchRange.from, fetchRange.to)');
+    expect(source).toContain('plannedWeekRange(plannedState.week)');
+    expect(source).toContain('withRealOffers(plannedState, offers, plannedRange)');
+    expect(source).not.toContain('collectStoredOffers');
+    expect(source).not.toContain('.weeks.list()');
+    expect(source).not.toContain('currentWeekRange');
+  });
+});
+
+/* ───────── Unknown fields survive import in raw_json ───────── */
+
+describe('unknown fields (note/flyerDay) are preserved, never lost', () => {
+  const withExtras = { ...validOfferJson(), note: 'bevar mig', flyerDay: 'man' };
+
+  it('validateImport reports them as droppedFields and keeps their values in raw_json', () => {
+    const result = validateImport([withExtras], { now: NOW });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected ok');
+    expect(result.droppedFields).toEqual(['flyerDay', 'note']);
+    const rawParsed = JSON.parse(result.offers[0].raw_json ?? '{}') as Record<string, unknown>;
+    expect(rawParsed.note).toBe('bevar mig');
+    expect(rawParsed.flyerDay).toBe('man');
+    expect(result.offers[0].price_ore).toBe(3995);
+  });
+
+  it('through the actions: importing a post with note/flyerDay stores those fields in raw_json', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Felter-husstand');
+
+    const imported = await withRetry(() =>
+      importOffers(household.id, JSON.stringify([withExtras])),
+    );
+    expect(imported.ok).toBe(true);
+
+    const rows = withHousehold(household.id).offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].raw_json).toContain('bevar mig');
+    expect(rows[0].raw_json).toContain('man');
+    const offer = offerFromRecord(rows[0]);
+    expect(offerIdentity(offer)).toBe('lidl|kylling|2026-12-14|2026-12-20');
+  });
+});
+
+/* ───────── Import skipped: validation result, all-or-nothing ───────── */
+
+describe('import validation reports skipped and writes nothing on failure', () => {
+  it('one invalid item fails the import with skipped=1, concrete errors, and no rows written', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Skipped-husstand');
+
+    const payload = JSON.stringify([
+      validOfferJson(),
+      validOfferJson({ itemKey: 'tofu', label: 'Tofu', priceOre: 0, sourceId: 'skipped-tofu' }),
+    ]);
+    const result = await withRetry(() => importOffers(household.id, payload));
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected failure');
+    expect(result.errors.join('\n')).toContain('offers[1].priceOre: skal være heltal i øre');
+    expect(result.skipped).toBe(1);
+    expect(withHousehold(household.id).offers.list()).toHaveLength(0);
+
+    /* The same count is available directly from validateImport. */
+    const direct = validateImport(payload, { now: NOW });
+    expect(direct.ok).toBe(false);
+    if (direct.ok) throw new Error('expected failure');
+    expect(direct.skipped).toBe(1);
+    expect(direct.offers).toHaveLength(1);
+  });
+
+  it('the editor still surfaces skipped from results', () => {
     const editor = fs.readFileSync(
       path.join(process.cwd(), 'components', 'tilbud', 'offer-editor.tsx'),
       'utf8',
@@ -1713,532 +1346,1036 @@ describe('round 6 fund 3: skipped is reported, shown, and corrupt raw text prese
   });
 });
 
-/* ───────── Round 7, fund 1: a mixed column is read in BOTH forms ───────── */
+/* ───────── Round 9, funds 1+2: backfill follows the old read model ───────── */
 
-describe('round 7 fund 1: mixed legacy + bucket column reads both forms', () => {
-  const legacyValid = validOfferJson({
-    itemKey: 'legacy-vare',
-    label: 'Legacy vare',
-    sourceId: 'round7-legacy',
-  });
-  const legacyInvalid = validOfferJson({
-    store: 'rema',
-    itemKey: 'legacy-tofu',
-    label: 'Legacy tofu',
-    priceOre: 0,
-    sourceId: 'round7-legacy-tofu',
-  });
-  const bucketValid = validOfferJson({
-    store: 'rema',
-    itemKey: 'bucket-vare',
-    label: 'Bucket vare',
-    sourceId: 'round7-bucket',
-  });
-  const bucketInvalid = validOfferJson({
-    store: 'lidl',
-    itemKey: 'bucket-tofu',
-    label: 'Bucket tofu',
-    priceOre: 12.5,
-    sourceId: 'round7-bucket-tofu',
-  });
-  const dupLegacy = validOfferJson({
-    store: 'netto',
-    itemKey: 'dup-vare',
-    label: 'Dup legacy',
-    priceOre: 1111,
-    sourceId: 'round7-dup-legacy',
-  });
-  const dupBucket = validOfferJson({
-    store: 'netto',
-    itemKey: 'dup-vare',
-    label: 'Dup bucket',
-    priceOre: 2222,
-    sourceId: 'round7-dup-bucket',
-  });
-
-  function mixedRaw(): string {
-    return JSON.stringify({
-      offers: [legacyValid, legacyInvalid, dupLegacy],
-      lidl: { live: true, day: '', count: 1, items: [bucketInvalid] },
-      netto: { live: true, day: '', count: 1, items: [dupBucket] },
-      rema: { live: true, day: '', count: 1, items: [bucketValid] },
-    });
+describe('backfill last-wins in ascending week order (funds 1+2)', () => {
+  function blobWithItems(items: unknown[]): string {
+    return JSON.stringify({ lidl: { live: true, day: '', count: items.length, items } });
   }
 
-  it('parseStoredOffers merges the legacy array and the buckets, deduped on identity (bucket wins)', () => {
-    const parsed = parseStoredOffers(mixedRaw());
-    expect(parsed.offers.map((o) => o.itemKey)).toEqual(
-      expect.arrayContaining(['legacy-vare', 'bucket-vare', 'dup-vare']),
-    );
-    expect(parsed.offers).toHaveLength(3);
-    const dup = parsed.offers.find((o) => o.itemKey === 'dup-vare');
-    expect(dup).toMatchObject({ label: 'Dup bucket', priceOre: 2222 });
-    /* Invalid items in BOTH forms are counted. */
-    expect(parsed.skipped).toBe(2);
-  });
-
-  it('through the actions: saving into a mixed column keeps both posts visible, drops the legacy key, preserves invalid items from both forms', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 7 blandet-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      scope.weeks.create({ year: y, week_number: w, offers: mixedRaw() });
-
-      const added = await withRetry(() =>
-        addOffer(household.id, {
-          store: 'netto',
-          itemKey: 'ny-vare',
-          label: 'Ny vare',
-          priceOre: 1995,
-          validFrom: '2026-12-14',
-          validTo: '2026-12-20',
-        }),
-      );
-      expect(added.ok).toBe(true);
-      if (!added.ok) throw new Error('expected ok');
-      expect(added.offers.map((o) => o.itemKey)).toEqual(
-        expect.arrayContaining(['legacy-vare', 'bucket-vare', 'ny-vare']),
-      );
-      expect(added.skipped).toBe(2);
-
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      expect(Object.hasOwn(JSON.parse(storedRaw) as Record<string, unknown>, 'offers')).toBe(false);
-      /* Invalid items from both forms survive the write. */
-      expect(storedRaw).toContain('legacy-tofu');
-      expect(storedRaw).toContain('bucket-tofu');
-      const reparsed = parseStoredOffers(storedRaw);
-      expect(reparsed.offers.map((o) => o.itemKey)).toEqual(
-        expect.arrayContaining(['legacy-vare', 'bucket-vare', 'ny-vare']),
-      );
-      expect(reparsed.skipped).toBe(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-/* ───────── Round 7, fund 2: Fjern hits the row/set that actually shows ───────── */
-
-describe('round 7 fund 2: Fjern removes a historical-only post without touching other weeks', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-  const { year, week } = isoWeekAndYear(NOW);
-  const hist1 = { year: year - 1, week: 1 };
-  const hist2 = { year: year - 1, week: 2 };
-
-  function identityOf(offer: Offer) {
-    return {
-      store: offer.store,
-      itemKey: offer.itemKey,
-      validFrom: offer.validFrom,
-      validTo: offer.validTo,
-    };
-  }
-
-  it('post only in a historical week: Fjern works via a current-week tombstone, historical weeks byte-identical', async () => {
+  it('a corrected price in week 50 merges over the week-49 post (fund 2: same rules as upsertOffer)', async () => {
     await migrateWithRetry();
-    const household = createHousehold('Runde 7 historisk-husstand');
+    const household = createHousehold('Sidste-vinder-husstand');
     const scope = withHousehold(household.id);
-    const historicalOnly = makeOffer({
-      itemKey: 'kun-historisk',
-      label: 'Kun historisk',
-      sourceId: 'round7-historical-only',
-    });
-    const otherHistorical = makeOffer({
-      itemKey: 'anden-historisk',
-      label: 'Anden historisk',
-      sourceId: 'round7-other-historical',
-    });
-    scope.weeks.create({
-      year: hist1.year,
-      week_number: hist1.week,
-      offers: JSON.stringify([historicalOnly]),
-    });
-    scope.weeks.create({
-      year: hist2.year,
-      week_number: hist2.week,
-      offers: JSON.stringify([otherHistorical]),
-    });
-    scope.weeks.create({ year, week_number: week, offers: JSON.stringify([]) });
-    const hist1Before = scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers;
-    const hist2Before = scope.weeks.getByYearWeek(hist2.year, hist2.week)?.offers;
 
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(historicalOnly)));
-    expect(removed.ok).toBe(true);
-    if (!removed.ok) throw new Error('expected ok');
-    expect(removed.offers.map((o) => offerIdentity(o))).not.toContain(
-      offerIdentity(historicalOnly),
-    );
-    expect(removed.offers.map((o) => o.itemKey)).toContain('anden-historisk');
-
-    /* No other week's offers changed beyond the chosen (current) row. */
-    expect(scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers).toBe(hist1Before);
-    expect(scope.weeks.getByYearWeek(hist2.year, hist2.week)?.offers).toBe(hist2Before);
-
-    /* The current week carries the tombstone shadowing the shown identity. */
-    const currentRaw = scope.weeks.getByYearWeek(year, week)?.offers ?? '';
-    expect(currentRaw).toContain(offerIdentity(historicalOnly));
-    const reread = collectWeekOffersDetailed(scope.weeks.list(), NOW);
-    expect(reread.offers.map((o) => offerIdentity(o))).not.toContain(
-      offerIdentity(historicalOnly),
-    );
-  });
-
-  it('post only in a historical week with no current row yet: Fjern creates the current tombstone row, historical row byte-identical', async () => {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 7 historisk-uden-uge');
-    const scope = withHousehold(household.id);
-    const historicalOnly = makeOffer({
-      itemKey: 'kun-historisk-2',
-      label: 'Kun historisk 2',
-      sourceId: 'round7-historical-only-2',
-    });
-    scope.weeks.create({
-      year: hist1.year,
-      week_number: hist1.week,
-      offers: JSON.stringify([historicalOnly]),
-    });
-    const histBefore = scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers;
-    expect(scope.weeks.getByYearWeek(year, week)).toBeNull();
-
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(historicalOnly)));
-    expect(removed.ok).toBe(true);
-    if (!removed.ok) throw new Error('expected ok');
-    expect(removed.offers).toHaveLength(0);
-    expect(scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers).toBe(histBefore);
-    expect(scope.weeks.getByYearWeek(year, week)).not.toBeNull();
-  });
-
-  it('the same post in two historical weeks disappears with one Fjern', async () => {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 7 historisk-dobbelt');
-    const scope = withHousehold(household.id);
-    const first = makeOffer({ label: 'Første kopi', priceOre: 1111, sourceId: 'round7-copy-1' });
-    const second = makeOffer({ label: 'Anden kopi', priceOre: 2222, sourceId: 'round7-copy-2' });
-    scope.weeks.create({
-      year: hist1.year,
-      week_number: hist1.week,
-      offers: JSON.stringify([first]),
-    });
-    scope.weeks.create({
-      year: hist2.year,
-      week_number: hist2.week,
-      offers: JSON.stringify([second]),
-    });
-    scope.weeks.create({ year, week_number: week, offers: JSON.stringify([]) });
-    const hist1Before = scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers;
-    const hist2Before = scope.weeks.getByYearWeek(hist2.year, hist2.week)?.offers;
-
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(first)));
-    expect(removed.ok).toBe(true);
-    if (!removed.ok) throw new Error('expected ok');
-    expect(removed.offers.map((o) => offerIdentity(o))).not.toContain(offerIdentity(first));
-    expect(scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers).toBe(hist1Before);
-    expect(scope.weeks.getByYearWeek(hist2.year, hist2.week)?.offers).toBe(hist2Before);
-  });
-
-  it('an identity held by no week returns ok:false and writes nothing', async () => {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 7 fjern-ingenting');
-    const scope = withHousehold(household.id);
-    const present = makeOffer({ itemKey: 'findes', sourceId: 'round7-present' });
-    const missing = makeOffer({ itemKey: 'findes-ikke', sourceId: 'round7-missing' });
-    scope.weeks.create({
-      year: hist1.year,
-      week_number: hist1.week,
-      offers: JSON.stringify([present]),
-    });
-    scope.weeks.create({ year, week_number: week, offers: JSON.stringify([]) });
-    const snapshot = () =>
-      scope.weeks.list().map((row) => `${row.year}/${row.week_number}:${row.offers}`);
-    const before = snapshot();
-
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(missing)));
-    expect(removed.ok).toBe(false);
-    expect(snapshot()).toEqual(before);
-  });
-
-  it('a locked current week still rejects a historical-only removal without writing anywhere', async () => {
-    await migrateWithRetry();
-    const household = createHousehold('Runde 7 historisk-laast');
-    const scope = withHousehold(household.id);
-    const historicalOnly = makeOffer({
-      itemKey: 'kun-historisk-laast',
-      sourceId: 'round7-historical-locked',
-    });
-    scope.weeks.create({
-      year: hist1.year,
-      week_number: hist1.week,
-      offers: JSON.stringify([historicalOnly]),
-    });
-    scope.weeks.create({
-      year,
-      week_number: week,
-      status: 'locked',
-      offers: JSON.stringify([]),
-    });
-    const histBefore = scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers;
-    const currentBefore = scope.weeks.getByYearWeek(year, week)?.offers;
-
-    const removed = await withRetry(() => removeOffer(household.id, identityOf(historicalOnly)));
-    expect(removed.ok).toBe(false);
-    if (removed.ok) throw new Error('expected failure');
-    expect(removed.errors.join('\n')).toContain('låst');
-    expect(scope.weeks.getByYearWeek(hist1.year, hist1.week)?.offers).toBe(histBefore);
-    expect(scope.weeks.getByYearWeek(year, week)?.offers).toBe(currentBefore);
-  });
-});
-
-/* ───────── Round 7, fund 3: data-driven keys cannot pollute/lose the prototype ───────── */
-
-describe('round 7 fund 3: __proto__/constructor/toString store keys are real keys', () => {
-  it('a __proto__ bucket in the stored map survives serialize as a real key', () => {
-    const invalid = {
-      ...validOfferJson({
-        store: '__proto__',
-        itemKey: 'proto-vare',
-        label: 'Proto vare',
-        priceOre: 0,
-        sourceId: 'round7-proto',
+    const w49blob = blobWithItems([
+      validOfferJson({ priceOre: 3995, label: 'Hel kylling', sourceId: 'w49-kylling' }),
+    ]);
+    const w50blob = blobWithItems([
+      validOfferJson({
+        priceOre: 2995,
+        label: 'Hel kylling, rettet pris',
+        sourceId: 'w50-kylling',
+        importedAt: '2026-12-14T09:00:00.000Z',
       }),
-      note: 'proto-note',
-    };
-    const existingRaw = `{"__proto__":{"live":true,"count":1,"items":[${JSON.stringify(invalid)}]}}`;
-    const detailed = serializeStoredOffersDetailed([], existingRaw);
-    expect(detailed.skipped).toBe(1);
-    expect(detailed.raw).toContain('proto-vare');
-    const written = JSON.parse(detailed.raw) as Record<string, unknown>;
-    expect(Object.hasOwn(written, '__proto__')).toBe(true);
-    expect(written['__proto__']).toMatchObject({ items: [invalid] });
-    const reparsed = parseStoredOffers(detailed.raw);
-    expect(reparsed.offers).toHaveLength(0);
-    expect(reparsed.skipped).toBe(1);
-    /* Nothing leaked onto Object.prototype. */
-    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
-    expect((Object.prototype as Record<string, unknown>)['live']).toBeUndefined();
+    ]);
+    scope.weeks.create({ year: 2026, week_number: 49, offers: w49blob });
+    scope.weeks.create({ year: 2026, week_number: 50, offers: w50blob });
+
+    resetBackfillMarker();
+    const result = backfillOffersFromWeeks();
+    expect(result).toMatchObject({ inserted: 1, updated: 1, households: 1, skipped: 0 });
+
+    const rows = scope.offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      price_ore: 2995,
+      label: 'Hel kylling, rettet pris',
+      source_id: 'w50-kylling',
+      /* Fund 2: imported_at of the same identity is preserved by the common
+         merge — the week-49 post's stamp, not the week-50 re-import's. */
+      imported_at: '2026-12-13T09:00:00.000Z',
+    });
+    /* And listValid (the /uge/start read) sees only the corrected price. */
+    expect(scope.offers.listValid('2026-12-14', '2026-12-20').map((r) => r.price_ore)).toEqual([
+      2995,
+    ]);
+    /* The dead column is untouched by the backfill. */
+    expect(scope.weeks.getByYearWeek(2026, 49)?.offers).toBe(w49blob);
+    expect(scope.weeks.getByYearWeek(2026, 50)?.offers).toBe(w50blob);
   });
 
-  it.each(['__proto__', 'constructor', 'toString'] as const)(
-    'a preserved invalid item stored under %s survives serialize and re-read',
-    (bucket) => {
-      const invalid = validOfferJson({
-        store: bucket,
-        itemKey: `vare-${bucket}`,
-        priceOre: 0,
-        sourceId: `round7-${bucket}`,
-      });
-      const detailed = serializeStoredOffersDetailed(
-        [makeOffer()],
-        JSON.stringify([invalid]),
-      );
-      expect(detailed.skipped).toBe(1);
-      const written = JSON.parse(detailed.raw) as Record<string, unknown>;
-      expect(Object.hasOwn(written, bucket)).toBe(true);
-      expect(written[bucket]).toMatchObject({ items: [invalid] });
-      const reparsed = parseStoredOffers(detailed.raw);
-      expect(reparsed.offers.map((o) => o.itemKey)).toEqual(['kylling']);
-      expect(reparsed.skipped).toBe(1);
-    },
-  );
+  it('a tombstone in a later week deletes the identity; a still later week may restore it', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Tombstone-husstand');
+    const scope = withHousehold(household.id);
+    const identity = 'lidl|kylling|2026-12-14|2026-12-20';
 
-  it('an offer object with store __proto__ (cast past OfferStore) is written as a real key and re-read as preserved-skipped', () => {
-    const protoOffer = { ...makeOffer(), store: '__proto__' } as unknown as Offer;
-    const detailed = serializeStoredOffersDetailed([protoOffer], '{}');
-    const written = JSON.parse(detailed.raw) as Record<string, unknown>;
-    expect(Object.hasOwn(written, '__proto__')).toBe(true);
-    expect(detailed.raw).toContain('kylling');
-    const reparsed = parseStoredOffers(detailed.raw);
-    expect(reparsed.offers).toHaveLength(0);
-    expect(reparsed.skipped).toBe(1);
+    scope.weeks.create({
+      year: 2026,
+      week_number: 49,
+      offers: blobWithItems([validOfferJson({ priceOre: 3995 })]),
+    });
+    scope.weeks.create({
+      year: 2026,
+      week_number: 50,
+      offers: JSON.stringify({
+        lidl: { live: false, day: '', count: 0, items: [], removedIdentities: [identity] },
+      }),
+    });
+
+    resetBackfillMarker();
+    backfillOffersFromWeeks();
+    expect(scope.offers.list()).toHaveLength(0);
+    expect(scope.offers.listValid('2026-12-14', '2026-12-20')).toHaveLength(0);
+    /* parseStoredOffers hands the tombstones out for the order to hold. */
+    const parsed = parseStoredOffers(
+      JSON.stringify({ lidl: { items: [], removedIdentities: [identity] } }),
+    );
+    expect(parsed.removedIdentities).toEqual([identity]);
+
+    /* A post in an even later week restores the identity. */
+    scope.weeks.create({
+      year: 2026,
+      week_number: 51,
+      offers: blobWithItems([
+        validOfferJson({ priceOre: 2995, label: 'Hel kylling, genoprettet', sourceId: 'w51-kylling' }),
+      ]),
+    });
+    /* The first run wrote the marker (fund 6), so replaying the restored
+       week needs the marker reset — a bare re-run is a no-op by design. */
+    resetBackfillMarker();
+    const again = backfillOffersFromWeeks();
+    expect(again.inserted).toBe(1);
+    const rows = scope.offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ price_ore: 2995, label: 'Hel kylling, genoprettet' });
   });
+});
 
-  it('through the actions: a __proto__ bucket in the column survives importing another offer', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
+/* ───────── Round 9, fund 6: invalid posts preserved or counted+logged ───────── */
+
+describe('backfill preserves price-invalid posts and counts the unusable (fund 6)', () => {
+  it('price 0 ends as a NULL-price row with raw JSON kept; an unknown store is skipped and logged', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Bevar-ugyldig-husstand');
+    const scope = withHousehold(household.id);
+
+    const priceZero = validOfferJson({
+      itemKey: 'tofu',
+      label: 'Tofu',
+      priceOre: 0,
+      sourceId: 'r9-tofu-0',
+      note: 'bevar mig',
+    });
+    const unknownStore = validOfferJson({
+      store: 'spar',
+      itemKey: 'mystisk',
+      label: 'Mystisk vare',
+      priceOre: 1995,
+      sourceId: 'r9-spar',
+    });
+    const blob = JSON.stringify({
+      lidl: { live: true, day: '', count: 2, items: [priceZero, unknownStore] },
+    });
+    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+
+    resetBackfillMarker();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 7 proto-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      const invalid = validOfferJson({
-        store: '__proto__',
-        itemKey: 'proto-vare',
-        priceOre: 0,
-        sourceId: 'round7-proto-action',
-      });
-      scope.weeks.create({
-        year: y,
-        week_number: w,
-        offers: `{"__proto__":{"live":true,"count":1,"items":[${JSON.stringify(invalid)}]}}`,
-      });
-
-      const imported = await withRetry(() =>
-        importOffers(
-          household.id,
-          JSON.stringify([
-            validOfferJson({ store: 'rema', itemKey: 'ny-vare', label: 'Ny vare', sourceId: 'round7-proto-ny' }),
-          ]),
-        ),
-      );
-      expect(imported.ok).toBe(true);
-      if (!imported.ok) throw new Error('expected ok');
-      expect(imported.skipped).toBe(1);
-
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      expect(Object.hasOwn(JSON.parse(storedRaw) as Record<string, unknown>, '__proto__')).toBe(
-        true,
-      );
-      expect(storedRaw).toContain('proto-vare');
-      const reparsed = parseStoredOffers(storedRaw);
-      expect(reparsed.offers.map((o) => o.itemKey)).toEqual(['ny-vare']);
-      expect(reparsed.skipped).toBe(1);
+      const result = backfillOffersFromWeeks();
+      expect(result).toMatchObject({ inserted: 1, households: 1, skipped: 1 });
     } finally {
-      vi.useRealTimers();
+      const logged = warn.mock.calls.map((call) => String(call[0] ?? '')).join('\n');
+      warn.mockRestore();
+      expect(logged).toContain('[offers-backfill] skipped unusable offer');
+      expect(logged).toContain('spar|mystisk|2026-12-14|2026-12-20');
+      expect(logged).toContain(household.id);
+    }
+
+    const rows = scope.offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      store: 'lidl',
+      item_key: 'tofu',
+      label: 'Tofu',
+      price_ore: null,
+    });
+    const rawParsed = JSON.parse(rows[0].raw_json ?? '{}') as Record<string, unknown>;
+    expect(rawParsed.priceOre).toBe(0);
+    expect(rawParsed.note).toBe('bevar mig');
+    /* The unknown-store post is nowhere in the table. */
+    expect(rows.some((r) => r.store === 'spar')).toBe(false);
+  });
+});
+
+/* ───────── Round 9, fund 3: priceless re-import never erases a price ───────── */
+
+describe('upsert merge: price, imported_at and raw_json survive a priceless re-import (fund 3)', () => {
+  it('price_ore null keeps the known price, imported_at is preserved, raw_json merges key-wise', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Prisbevar-husstand');
+    const scope = withHousehold(household.id);
+
+    const first = scope.offers.upsert(
+      makeNewOffer({
+        price_ore: 3995,
+        raw_json: JSON.stringify({ note: 'bevar mig', priceOre: 3995 }),
+      }),
+    );
+    const second = scope.offers.upsert(
+      makeNewOffer({
+        price_ore: null,
+        label: 'Hel kylling, rettet label',
+        imported_at: '2026-12-13T18:45:00.000Z',
+        raw_json: JSON.stringify({ flyerDay: 'man', priceOre: null }),
+      }),
+    );
+
+    expect(second.id).toBe(first.id);
+    expect(second.price_ore).toBe(3995);
+    expect(second.imported_at).toBe(first.imported_at);
+    expect(second.label).toBe('Hel kylling, rettet label');
+    const rawParsed = JSON.parse(second.raw_json ?? '{}') as Record<string, unknown>;
+    expect(rawParsed.note).toBe('bevar mig'); // unknown field from before survives
+    expect(rawParsed.flyerDay).toBe('man'); // new key lands on top
+    expect(rawParsed.priceOre).toBeNull(); // new value wins where both carry the key
+    expect(scope.offers.list()).toHaveLength(1);
+  });
+
+  it('the other way round: a priceless first post takes the price of a later priced re-import', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Pris-fra-reimport-husstand');
+    const scope = withHousehold(household.id);
+
+    scope.offers.upsert(
+      makeNewOffer({ price_ore: null, raw_json: JSON.stringify({ note: 'kun kendt fra før' }) }),
+    );
+    const after = scope.offers.upsert(
+      makeNewOffer({ price_ore: 2995, raw_json: JSON.stringify({ priceOre: 2995 }) }),
+    );
+
+    expect(after.price_ore).toBe(2995);
+    const rawParsed = JSON.parse(after.raw_json ?? '{}') as Record<string, unknown>;
+    expect(rawParsed.note).toBe('kun kendt fra før');
+    expect(rawParsed.priceOre).toBe(2995);
+  });
+});
+
+/* ───────── Round 9, fund 4: the repository enforces the invariants ───────── */
+
+describe('offers.upsert validates like validateImport (fund 4)', () => {
+  it('rejects invalid posts naming the field, writes nothing, and saves a valid post unchanged', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Valider-husstand');
+    const scope = withHousehold(household.id);
+
+    const cases: Array<{ overrides: Partial<NewOffer>; field: RegExp }> = [
+      { overrides: { price_ore: 0 }, field: /price_ore/ },
+      { overrides: { price_ore: 12.5 }, field: /price_ore/ },
+      { overrides: { price_ore: -100 }, field: /price_ore/ },
+      { overrides: { store: 'spar' }, field: /store/ },
+      { overrides: { store: '' }, field: /store/ },
+      { overrides: { valid_from: '2026-12-20', valid_to: '2026-12-14' }, field: /valid_to/ },
+      { overrides: { valid_from: '' }, field: /valid_from/ },
+      { overrides: { valid_to: 'snart' }, field: /valid_to/ },
+      { overrides: { provenance: 'scrapet-fra-tredjepart' }, field: /provenance/ },
+      { overrides: { label: '' }, field: /label/ },
+      { overrides: { label: '   ' }, field: /label/ },
+      { overrides: { item_key: '' }, field: /item_key/ },
+      { overrides: { item_key: '  ' }, field: /item_key/ },
+    ];
+    for (const { overrides, field } of cases) {
+      expect(() => scope.offers.upsert(makeNewOffer(overrides))).toThrow(field);
+    }
+    expect(scope.offers.list()).toHaveLength(0);
+
+    /* A valid post is saved unchanged, column for column. */
+    const valid = makeNewOffer({
+      label: 'Hel kylling, uændret',
+      raw_json: JSON.stringify({ note: 'bevar mig', priceOre: 3995 }),
+    });
+    const saved = scope.offers.upsert(valid);
+    expect(saved).toMatchObject({
+      household_id: household.id,
+      store: valid.store,
+      item_key: valid.item_key,
+      label: valid.label,
+      price_ore: valid.price_ore,
+      valid_from: valid.valid_from,
+      valid_to: valid.valid_to,
+      imported_at: valid.imported_at,
+      source: valid.source,
+      source_id: valid.source_id,
+      provenance: valid.provenance,
+      raw_json: valid.raw_json,
+    });
+    expect(scope.offers.list()).toHaveLength(1);
+  });
+});
+
+/* ───────── Round 3, fund 1: the planned week, not today ───────── */
+
+describe('round 3 fund 1: /uge/start uses the planned week, not today', () => {
+  it('plannedWeekRange gives Monday..Sunday for ISO weeks 45–47 (2026) and the fetch span covers all three', () => {
+    expect(plannedWeekRange(45)).toEqual({ from: '2026-11-02', to: '2026-11-08' });
+    expect(plannedWeekRange(46)).toEqual({ from: '2026-11-09', to: '2026-11-15' });
+    expect(plannedWeekRange(47)).toEqual({ from: '2026-11-16', to: '2026-11-22' });
+    expect(plannedWeeksRange()).toEqual({ from: '2026-11-02', to: '2026-11-22' });
+    /* ISO week 1 of 2026 starts on Monday 2025-12-29. */
+    expect(isoWeekRange(2026, 1)).toEqual({ from: '2025-12-29', to: '2026-01-04' });
+  });
+
+  it('an offer valid in week 46 is visible when week 46 is planned and invisible in week 45', () => {
+    const week46Offer = makeOffer({ validFrom: '2026-11-09', validTo: '2026-11-15' });
+
+    expect(offersInWeekRange([week46Offer], plannedWeekRange(46))).toHaveLength(1);
+    expect(offersInWeekRange([week46Offer], plannedWeekRange(45))).toHaveLength(0);
+
+    /* Status measured against the planned week: */
+    expect(statusOf(week46Offer, plannedWeekRange(46))).toBe('current');
+    expect(statusOf(week46Offer, plannedWeekRange(45))).toBe('expired');
+    expect(offersFromRealOffers([week46Offer], plannedWeekRange(46)).lidl.live).toBe(true);
+    expect(offersFromRealOffers([week46Offer], plannedWeekRange(45)).lidl.live).toBe(false);
+
+    const clean45 = withRealOffers(seedWeek(45, setup0()), [week46Offer], plannedWeekRange(45));
+    expect(clean45.offers.lidl).toEqual({ live: false, day: '', count: 0 });
+    /* And planning week 46 selects the shop holding the week-46 offer. */
+    const clean46 = withRealOffers(seedWeek(46, setup0()), [week46Offer], plannedWeekRange(46));
+    expect(selForWeek(clean46)).toEqual(['lidl']);
+  });
+
+  it('an offer valid today but not in week 45 does not make a shop live in week 45', () => {
+    /* 2026-12-13 is "today" for this suite (NOW) — week 50, not week 45. */
+    const todayOffer = makeOffer({ validFrom: '2026-12-07', validTo: '2026-12-13' });
+    expect(statusOf(todayOffer, NOW)).toBe('current'); // sanity: current today
+    expect(statusOf(todayOffer, plannedWeekRange(45))).toBe('expired');
+    expect(offersFromRealOffers([todayOffer], plannedWeekRange(45)).lidl.live).toBe(false);
+    expect(offersInWeekRange([todayOffer], plannedWeekRange(45))).toHaveLength(0);
+  });
+
+  it('historical planned-week offers are readable via listValid on the planned range', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Planlagt-uge-husstand');
+    const scope = withHousehold(household.id);
+    seedOfferRecord(
+      household.id,
+      makeOffer({
+        itemKey: 'uge46-vare',
+        label: 'Uge 46 vare',
+        validFrom: '2026-11-09',
+        validTo: '2026-11-15',
+        sourceId: 'fund1-w46',
+      }),
+    );
+    seedOfferRecord(
+      household.id,
+      makeOffer({
+        itemKey: 'dags-vare',
+        label: 'Dags vare',
+        validFrom: '2026-12-07',
+        validTo: '2026-12-13',
+        sourceId: 'fund1-today',
+      }),
+    );
+
+    const range46 = plannedWeekRange(46);
+    const range45 = plannedWeekRange(45);
+    expect(scope.offers.listValid(range46.from, range46.to).map((r) => r.item_key)).toEqual([
+      'uge46-vare',
+    ]);
+    expect(scope.offers.listValid(range45.from, range45.to)).toHaveLength(0);
+    /* The server fetch span (all plannable weeks) sees the week-46 offer
+       but still not today's: */
+    const span = plannedWeeksRange();
+    expect(scope.offers.listValid(span.from, span.to).map((r) => r.item_key)).toEqual([
+      'uge46-vare',
+    ]);
+  });
+
+  it('page and view measure against the planned week — no today-based range, no new Date() in the view', () => {
+    const page = fs.readFileSync(path.join(process.cwd(), 'app', 'uge', 'start', 'page.tsx'), 'utf8');
+    expect(page).not.toContain('currentWeekRange');
+    expect(page).toContain('plannedWeekRange(plannedState.week)');
+    expect(page).toContain('.offers.listValid(fetchRange.from, fetchRange.to)');
+
+    const view = fs.readFileSync(path.join(process.cwd(), 'components', 'week-start-view.tsx'), 'utf8');
+    expect(view).not.toContain('new Date()');
+    expect(view).toContain('plannedWeekRange(weekState.week)');
+    expect(view).toContain('offersInWeekRange(offers, plannedRange)');
+    expect(view).toContain('statusOf(offer, plannedRange)');
+  });
+});
+
+/* ───────── Round 3, fund 2: backfill merges like upsertOffer ───────── */
+
+describe('round 3 fund 2: backfill merges instead of overwriting', () => {
+  function blobWithItems(items: unknown[]): string {
+    return JSON.stringify({ lidl: { live: true, day: '', count: items.length, items } });
+  }
+
+  it('week 50 priceless/manual-overriding post keeps week-49 price, note, imported_at and user-entered provenance', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Flet-backfill-husstand');
+    const scope = withHousehold(household.id);
+
+    const w49 = validOfferJson({
+      priceOre: 2990,
+      note: 'bevar mig',
+      source: 'manual',
+      provenance: 'user-entered',
+      sourceId: 'w49-manual',
+      importedAt: '2026-12-01T09:00:00.000Z',
+    });
+    const w50 = validOfferJson({
+      priceOre: undefined,
+      label: 'Hel kylling, omskrevet',
+      source: 'json',
+      provenance: 'user-imported',
+      sourceId: 'w50-json',
+      importedAt: '2026-12-08T09:00:00.000Z',
+    });
+    scope.weeks.create({ year: 2026, week_number: 49, offers: blobWithItems([w49]) });
+    scope.weeks.create({ year: 2026, week_number: 50, offers: blobWithItems([w50]) });
+
+    resetBackfillMarker();
+    const result = backfillOffersFromWeeks();
+    expect(result).toMatchObject({ inserted: 1, updated: 1, households: 1, skipped: 0 });
+
+    const rows = scope.offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      price_ore: 2990, // COALESCE: priceless re-import keeps the known price
+      label: 'Hel kylling, omskrevet', // incoming label still lands
+      imported_at: '2026-12-01T09:00:00.000Z', // preserved, not restamped
+      source: 'manual', // user-entered never restamped to json/user-imported
+      provenance: 'user-entered',
+      source_id: 'w50-json', // incoming source_id when set
+    });
+    const rawParsed = JSON.parse(rows[0].raw_json ?? '{}') as Record<string, unknown>;
+    expect(rawParsed.note).toBe('bevar mig'); // old key survives the merge
+    expect(rawParsed.priceOre).toBeNull(); // new key lands on top
+  });
+});
+
+/* ───────── Round 3, fund 3: a re-run never overwrites user corrections ───────── */
+
+describe('round 3 fund 3: backfill re-run leaves user corrections alone', () => {
+  it('correcting the price via the repository, then re-running backfill, keeps the correction and reports skipped', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Genkoersel-husstand');
+    const scope = withHousehold(household.id);
+
+    const blob = JSON.stringify({
+      lidl: {
+        live: true,
+        day: '',
+        count: 1,
+        items: [validOfferJson({ priceOre: 3995 })],
+      },
+    });
+    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+
+    resetBackfillMarker();
+    const first = backfillOffersFromWeeks();
+    expect(first).toMatchObject({ inserted: 1, updated: 0, skipped: 0 });
+    expect(scope.offers.list()[0].price_ore).toBe(3995);
+
+    /* The user corrects the price through /tilbud (repository upsert). */
+    scope.offers.upsert(
+      makeNewOffer({ price_ore: 1995, source: 'manual', provenance: 'user-entered', source_id: 'manual:correction' }),
+    );
+    expect(scope.offers.list()[0].price_ore).toBe(1995);
+
+    /* Round 4, fund 6: the first run wrote the marker, so the re-run is
+       now the already-applied no-op — the correction survives untouched
+       (previously it was the pre-existing guard that skipped the post). */
+    const second = backfillOffersFromWeeks();
+    expect(second).toEqual({
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+      households: 0,
+      skippedBecause: 'already-applied',
+    });
+
+    const rows = scope.offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      price_ore: 1995,
+      source: 'manual',
+      provenance: 'user-entered',
+    });
+  });
+});
+
+/* ───────── Round 3, fund 4: migrate() surfaces the backfill result ───────── */
+
+describe('round 3 fund 4: migrate() returns MigrationResult.backfill and counts malformed tombstones', () => {
+  it('a malformed tombstone is counted in backfill.skipped and logged with household, week and identity', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Tombstone-malformet-husstand');
+    const scope = withHousehold(household.id);
+
+    const blob = JSON.stringify({
+      lidl: {
+        live: true,
+        day: '',
+        count: 1,
+        items: [validOfferJson({ priceOre: 3995 })],
+        removedIdentities: ['kylling|hel'],
+      },
+    });
+    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+
+    /* Simulate a pre-backfill database so migrate() runs the backfill. */
+    getDb()
+      .$client.prepare("DELETE FROM _migrations WHERE version = 'backfill-offers-v1'")
+      .run();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let result: ReturnType<typeof migrate>;
+    try {
+      result = migrate();
+    } finally {
+      const logged = warn.mock.calls.map((call) => String(call[0] ?? '')).join('\n');
+      warn.mockRestore();
+      expect(logged).toContain('[offers-backfill] skipped malformed tombstone');
+      expect(logged).toContain(`household=${household.id}`);
+      expect(logged).toContain('week=2026-W51');
+      expect(logged).toContain('identity=kylling|hel');
+    }
+
+    expect(result.backfill).toMatchObject({ inserted: 1, updated: 0, skipped: 1, households: 1 });
+    expect(scope.offers.list()).toHaveLength(1);
+
+    /* The marker now exists: a second migrate() reports an untouched backfill. */
+    const again = migrate();
+    expect(again.backfill).toEqual({ inserted: 0, updated: 0, households: 0, skipped: 0 });
+  });
+});
+
+/* ───────── Round 3, fund 6: source/provenance consistency in code and schema ───────── */
+
+describe('round 3 fund 6: crossed source/provenance pairs are rejected in code and by SQLite CHECKs', () => {
+  it('offers.upsert rejects manual↔user-imported and json↔user-entered, naming source/provenance', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Kryds-proveniens-husstand');
+    const scope = withHousehold(household.id);
+
+    expect(() =>
+      scope.offers.upsert(makeNewOffer({ source: 'manual', provenance: 'user-imported' })),
+    ).toThrow(/source.*provenance|provenance.*source/);
+    expect(() =>
+      scope.offers.upsert(makeNewOffer({ source: 'json', provenance: 'user-entered' })),
+    ).toThrow(/source.*provenance|provenance.*source/);
+    expect(scope.offers.list()).toHaveLength(0);
+
+    /* The paired combinations still save. */
+    scope.offers.upsert(makeNewOffer({ source: 'manual', provenance: 'user-entered' }));
+    expect(scope.offers.list()).toHaveLength(1);
+  });
+
+  it('a raw INSERT violating a CHECK (price, validity order, provenance, pairing) is rejected by SQLite', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Check-husstand');
+    const sqlite = getDb().$client;
+    const insert = sqlite.prepare(
+      `INSERT INTO offers (id, household_id, store, item_key, label, price_ore,
+         valid_from, valid_to, imported_at, source, source_id, provenance,
+         raw_json, created_at, updated_at)
+       VALUES (?, ?, 'lidl', 'kylling', 'Hel kylling', ?, ?, ?, ?, ?, 'test', ?, NULL, ?, ?)`,
+    );
+    const stamp = '2026-12-13T09:00:00.000Z';
+    const run = (id: string, overrides: { price?: number | null; from?: string; to?: string; source?: string; provenance?: string } = {}) =>
+      insert.run(
+        id,
+        household.id,
+        overrides.price ?? 3995,
+        overrides.from ?? '2026-12-14',
+        overrides.to ?? '2026-12-20',
+        stamp,
+        overrides.source ?? 'json',
+        overrides.provenance ?? 'user-imported',
+        stamp,
+        stamp,
+      );
+
+    /* Control: a valid raw row lands. */
+    expect(() => run('check-ok')).not.toThrow();
+    expect(() => run('check-price0', { price: 0 })).toThrow(/CHECK/i);
+    expect(() => run('check-price-neg', { price: -100 })).toThrow(/CHECK/i);
+    expect(() => run('check-order', { from: '2026-12-20', to: '2026-12-14' })).toThrow(/CHECK/i);
+    expect(() => run('check-prov', { provenance: 'scrapet-fra-tredjepart' })).toThrow(/CHECK/i);
+    expect(() => run('check-pair1', { source: 'manual', provenance: 'user-imported' })).toThrow(/CHECK/i);
+    expect(() => run('check-pair2', { source: 'json', provenance: 'user-entered' })).toThrow(/CHECK/i);
+    expect(withHousehold(household.id).offers.list()).toHaveLength(1);
+  });
+});
+
+/* ───────── Round 4, fund 3: malformed tombstones are fully validated ───────── */
+
+describe('round 4 fund 3: malformed tombstones counted and logged, never silent no-ops', () => {
+  it('unknown store, reversed period, non-date and unreal-date tombstones each count as skipped', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Tombstone-validering-husstand');
+    const scope = withHousehold(household.id);
+    const malformed = [
+      'spar|kylling|2026-11-09|2026-11-15',
+      'lidl|kylling|2026-11-15|2026-11-09',
+      'lidl|kylling|ikke-en-dato|2026-11-15',
+      'lidl|kylling|2026-02-30|2026-03-01',
+    ];
+    const blob = JSON.stringify({
+      lidl: {
+        live: true,
+        day: '',
+        count: 1,
+        items: [validOfferJson({ priceOre: 3995 })],
+        removedIdentities: malformed,
+      },
+    });
+    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+
+    resetBackfillMarker();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let result: ReturnType<typeof backfillOffersFromWeeks> | undefined;
+    try {
+      result = backfillOffersFromWeeks();
+    } finally {
+      const logged = warn.mock.calls.map((call) => String(call[0] ?? '')).join('\n');
+      warn.mockRestore();
+      expect(logged).toContain('[offers-backfill] skipped malformed tombstone');
+      for (const identity of malformed) {
+        expect(logged).toContain(`household=${household.id}`);
+        expect(logged).toContain('week=2026-W51');
+        expect(logged).toContain(`identity=${identity}`);
+      }
+    }
+
+    expect(result).toMatchObject({ inserted: 1, updated: 0, skipped: 4, households: 1 });
+    /* Only the valid post landed; no malformed tombstone deleted anything. */
+    expect(scope.offers.list()).toHaveLength(1);
+  });
+});
+
+/* ───────── Round 4, fund 4: priceless later post keeps the label ───────── */
+
+describe('round 4 fund 4: a priceless later post without a label never degrades the label', () => {
+  function blobWithItems(items: unknown[]): string {
+    return JSON.stringify({ lidl: { live: true, day: '', count: items.length, items } });
+  }
+
+  it('backfill: week-50 priceless, label-less post keeps the week-49 label and price', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Label-bevar-husstand');
+    const scope = withHousehold(household.id);
+
+    const w49 = validOfferJson({
+      label: 'Hel kylling, økologisk',
+      priceOre: 3995,
+      sourceId: 'label-w49',
+    });
+    /* label/priceOre undefined: JSON.stringify drops both keys, so the
+       week-50 post genuinely carries neither a label nor a price. */
+    const w50 = validOfferJson({
+      label: undefined,
+      priceOre: undefined,
+      sourceId: 'label-w50',
+    });
+    scope.weeks.create({ year: 2026, week_number: 49, offers: blobWithItems([w49]) });
+    scope.weeks.create({ year: 2026, week_number: 50, offers: blobWithItems([w50]) });
+
+    resetBackfillMarker();
+    const result = backfillOffersFromWeeks();
+    expect(result).toMatchObject({ inserted: 1, updated: 1, households: 1, skipped: 0 });
+
+    const rows = scope.offers.list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].label).toBe('Hel kylling, økologisk'); // not 'kylling'
+    expect(rows[0].price_ore).toBe(3995);
+  });
+
+  it('repository: upsert without a label keeps existing label and price; on insert the label defaults to the item key', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Label-flet-husstand');
+    const scope = withHousehold(household.id);
+
+    const first = scope.offers.upsert(
+      makeNewOffer({ label: 'Hel kylling, økologisk', price_ore: 3995 }),
+    );
+    const second = scope.offers.upsert(makeNewOffer({ label: undefined, price_ore: null }));
+    expect(second.id).toBe(first.id);
+    expect(second.label).toBe('Hel kylling, økologisk');
+    expect(second.price_ore).toBe(3995);
+
+    /* The defaulted form (label === item key) likewise never overwrites. */
+    const third = scope.offers.upsert(makeNewOffer({ label: 'kylling', price_ore: null }));
+    expect(third.label).toBe('Hel kylling, økologisk');
+
+    /* Insert path: no label carried -> stored under the item key. */
+    const inserted = scope.offers.upsert(
+      makeNewOffer({
+        item_key: 'tofu',
+        label: undefined,
+        price_ore: 1295,
+        source_id: 'label-tofu-insert',
+      }),
+    );
+    expect(inserted.label).toBe('tofu');
+  });
+});
+
+/* ───────── Round 4, fund 5: CHECKs hold what the migration comment promises ───────── */
+
+describe('round 4 fund 5: raw INSERTs cannot bypass store/label/item_key/date-shape/price invariants', () => {
+  it('every violating raw row is rejected by a CHECK; a valid row and a NULL-price row land', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Check-r4-husstand');
+    const sqlite = getDb().$client;
+    const insert = sqlite.prepare(
+      `INSERT INTO offers (id, household_id, store, item_key, label, price_ore,
+         valid_from, valid_to, imported_at, source, source_id, provenance,
+         raw_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'test-r4', ?, NULL, ?, ?)`,
+    );
+    const stamp = '2026-12-13T09:00:00.000Z';
+    const run = (
+      id: string,
+      o: {
+        store?: string;
+        item_key?: string;
+        label?: string;
+        price?: number | null;
+        valid_from?: string;
+        valid_to?: string;
+      } = {},
+    ) =>
+      insert.run(
+        id,
+        household.id,
+        o.store ?? 'lidl',
+        o.item_key ?? 'kylling',
+        o.label ?? 'Hel kylling',
+        o.price === undefined ? 3995 : o.price,
+        o.valid_from ?? '2026-12-14',
+        o.valid_to ?? '2026-12-20',
+        stamp,
+        'json',
+        'user-imported',
+        stamp,
+        stamp,
+      );
+
+    /* Controls: a valid row and an unknown-price (NULL) row land. */
+    expect(() => run('r4-ok')).not.toThrow();
+    expect(() => run('r4-null-price', { price: null, item_key: 'tofu' })).not.toThrow();
+
+    expect(() => run('r4-store', { store: 'spar' })).toThrow(/CHECK/i);
+    expect(() => run('r4-label-empty', { label: '' })).toThrow(/CHECK/i);
+    expect(() => run('r4-label-blank', { label: '   ' })).toThrow(/CHECK/i);
+    expect(() => run('r4-itemkey-empty', { item_key: '' })).toThrow(/CHECK/i);
+    expect(() => run('r4-itemkey-blank', { item_key: '  ' })).toThrow(/CHECK/i);
+    expect(() => run('r4-from-shape', { valid_from: 'alle-dage' })).toThrow(/CHECK/i);
+    expect(() => run('r4-to-shape', { valid_to: '20-12-2026' })).toThrow(/CHECK/i);
+    expect(() => run('r4-price-ceiling', { price: 20000000 })).toThrow(/CHECK/i);
+    expect(() => run('r4-price-fraction', { price: 12.5 })).toThrow(/CHECK/i);
+
+    expect(withHousehold(household.id).offers.list()).toHaveLength(2);
+  });
+});
+
+/* ───────── Round 4, fund 6: re-run must not resurrect deleted offers ───────── */
+
+describe('round 4 fund 6: a direct re-run after the marker is a no-op and resurrects nothing', () => {
+  it('migrate() applies the backfill, the household deletes the offer via the repository, and backfillOffersFromWeeks() reports already-applied', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Genopstandelse-husstand');
+    const scope = withHousehold(household.id);
+
+    const blob = JSON.stringify({
+      lidl: {
+        live: true,
+        day: '',
+        count: 1,
+        items: [validOfferJson({ priceOre: 3995 })],
+      },
+    });
+    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+
+    resetBackfillMarker();
+    migrate();
+    expect(scope.offers.list()).toHaveLength(1);
+
+    /* The household deletes the offer through /tilbud's delete path. */
+    const row = scope.offers.list()[0];
+    expect(scope.offers.remove(row.id)).toBe(true);
+    expect(scope.offers.list()).toHaveLength(0);
+
+    const rerun = backfillOffersFromWeeks();
+    expect(rerun).toEqual({
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+      households: 0,
+      skippedBecause: 'already-applied',
+    });
+    expect(scope.offers.list()).toHaveLength(0);
+  });
+});
+
+/* ───────── Round 5, funds 3+4: one validateTombstone, `|` in itemKey ───────── */
+
+describe('round 5, fund 4: identities parse from the ends; store may not contain |', () => {
+  it('validateTombstone parses itemKey kylling|stor from the middle parts', () => {
+    expect(validateTombstone('lidl|kylling|stor|2026-12-14|2026-12-20')).toEqual({
+      ok: true,
+      identity: {
+        store: 'lidl',
+        itemKey: 'kylling|stor',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      },
+    });
+    expect(parseOfferIdentityString('lidl|kylling|stor|2026-12-14|2026-12-20')).toEqual({
+      store: 'lidl',
+      itemKey: 'kylling|stor',
+      validFrom: '2026-12-14',
+      validTo: '2026-12-20',
+    });
+  });
+
+  it('validateImport rejects a store containing |', () => {
+    const result = validateImport([validOfferJson({ store: 'lidl|rema' })], { now: NOW });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected failure');
+    expect(result.errors.join('\n')).toContain('offers[0].store');
+  });
+
+  it('a kylling|stor post tombstoned in a later week is deleted by the backfill too', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('R5-pipe-backfill-husstand');
+    const scope = withHousehold(household.id);
+    scope.weeks.create({
+      year: 2026,
+      week_number: 5,
+      offers: JSON.stringify({
+        lidl: { live: true, day: '', count: 1, items: [validOfferJson({ itemKey: 'kylling|stor' })] },
+      }),
+    });
+    scope.weeks.create({
+      year: 2026,
+      week_number: 10,
+      offers: JSON.stringify({
+        lidl: {
+          live: false,
+          day: '',
+          count: 0,
+          items: [],
+          removedIdentities: ['lidl|kylling|stor|2026-12-14|2026-12-20'],
+        },
+      }),
+    });
+    resetBackfillMarker();
+    const result = backfillOffersFromWeeks();
+    expect(result).toMatchObject({ inserted: 0, skipped: 0, households: 1 });
+    expect(scope.offers.list()).toEqual([]);
+  });
+});
+
+describe('round 5, fund 3: malformed tombstones counted and logged in both paths', () => {
+  it('parseStoredOffers surfaces non-string, empty and identity-less tombstones instead of filtering them', () => {
+    const parsed = parseStoredOffers(
+      JSON.stringify({
+        lidl: {
+          live: true,
+          day: '',
+          count: 2,
+          items: [validOfferJson({ itemKey: 'tofu' }), { deleted: true }],
+          removedIdentities: ['', 42, '   '],
+        },
+      }),
+    );
+    expect(parsed.removedIdentities).toEqual([]);
+    expect(parsed.invalidTombstones).toHaveLength(4);
+    expect(parsed.invalidTombstones.map((t) => t.raw)).toEqual(['', 42, '   ', { deleted: true }]);
+    expect(parsed.skipped).toBe(4);
+    expect(parsed.offers).toHaveLength(1);
+  });
+
+  it('backfill counts them in skipped and logs household, week and raw value', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('R5-malformet-backfill-husstand');
+    const scope = withHousehold(household.id);
+    scope.weeks.create({
+      year: 2026,
+      week_number: 51,
+      offers: JSON.stringify({
+        lidl: {
+          live: true,
+          day: '',
+          count: 2,
+          items: [validOfferJson({ priceOre: 3995 }), { deleted: true }],
+          removedIdentities: ['', 42, '   '],
+        },
+      }),
+    });
+    resetBackfillMarker();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let result: ReturnType<typeof backfillOffersFromWeeks> | undefined;
+    try {
+      result = backfillOffersFromWeeks();
+    } finally {
+      const logged = warn.mock.calls.map((call) => String(call[0] ?? '')).join('\n');
+      warn.mockRestore();
+      expect(logged).toContain('[offers-backfill] skipped malformed tombstone');
+      expect(logged).toContain(`household=${household.id}`);
+      expect(logged).toContain('week=2026-W51');
+      expect(logged).toContain('raw=42');
+      expect(logged).toContain('raw=""');
+    }
+    expect(result).toMatchObject({ inserted: 1, skipped: 4, households: 1 });
+    expect(scope.offers.list()).toHaveLength(1);
+  });
+
+  it('validateTombstone rejects non-string, empty and identity-less raw values', () => {
+    for (const raw of ['', '   ', 42, null, undefined, { deleted: true }, ['lidl|kylling|2026-12-14|2026-12-20']]) {
+      expect(validateTombstone(raw).ok).toBe(false);
     }
   });
 });
 
-/* ───────── Round 7, fund 4: unknown fields on valid posts survive ───────── */
+/* ───────── Round 7, fund 1: tombstone segments are not trimmed ───────── */
 
-describe('round 7 fund 4: unknown fields (note/flyerDay) on valid posts are preserved', () => {
-  const withExtras = {
-    ...validOfferJson(),
-    note: 'bevar mig',
-    flyerDay: 'man',
-  };
-
-  it('validateImport keeps note/flyerDay on the normalized offer', () => {
-    const result = validateImport([withExtras], { now: NOW });
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error('expected ok');
-    const offer = result.offers[0] as unknown as Record<string, unknown>;
-    expect(offer.note).toBe('bevar mig');
-    expect(offer.flyerDay).toBe('man');
-    expect(offer.priceOre).toBe(3995);
-  });
-
-  it('serialize merges known fields into the original item: a corrected price wins, unknown fields survive', () => {
-    const existingRaw = JSON.stringify({
-      lidl: { live: true, day: '', count: 1, items: [withExtras] },
+describe('round 7, fund 1: tombstone normalisation never trims itemKey segments', () => {
+  it('validateTombstone preserves the spaces around | inside itemKey (x | y)', () => {
+    expect(validateTombstone('lidl|x | y|2026-12-14|2026-12-20')).toEqual({
+      ok: true,
+      identity: {
+        store: 'lidl',
+        itemKey: 'x | y',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      },
     });
-    const detailed = serializeStoredOffersDetailed([makeOffer({ priceOre: 2222 })], existingRaw);
-    expect(detailed.skipped).toBe(0);
-    const written = JSON.parse(detailed.raw) as {
-      lidl: { items: Array<Record<string, unknown>> };
-    };
-    expect(written.lidl.items).toHaveLength(1);
-    expect(written.lidl.items[0]).toMatchObject({
-      itemKey: 'kylling',
-      priceOre: 2222,
-      note: 'bevar mig',
-      flyerDay: 'man',
+    expect(parseOfferIdentityString('lidl|x | y|2026-12-14|2026-12-20')?.itemKey).toBe('x | y');
+    expect(validateTombstone('lidl|kylling|stor|2026-12-14|2026-12-20')).toEqual({
+      ok: true,
+      identity: {
+        store: 'lidl',
+        itemKey: 'kylling|stor',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      },
     });
   });
 
-  it('mergeOffers keeps previous unknown fields when the re-import carries none', () => {
-    const previous = {
-      ...makeOffer(),
-      note: 'gammel note',
-      flyerDay: 'tir',
-    } as unknown as Offer;
-    const merged = mergeOffers([previous], [makeOffer({ priceOre: 3495 })]);
-    expect(merged).toHaveLength(1);
-    expect(merged[0].priceOre).toBe(3495);
-    const offer = merged[0] as unknown as Record<string, unknown>;
-    expect(offer.note).toBe('gammel note');
-    expect(offer.flyerDay).toBe('tir');
+  it('removedIdentitiesInParsed (via parseStoredOffers) keeps x | y exact instead of collapsing it to x|y', () => {
+    const parsed = parseStoredOffers(
+      JSON.stringify({
+        lidl: {
+          live: false,
+          day: '',
+          count: 0,
+          items: [],
+          removedIdentities: [
+            'lidl|x | y|2026-12-14|2026-12-20',
+            'lidl|kylling|stor|2026-12-14|2026-12-20',
+          ],
+        },
+      }),
+    );
+    expect(parsed.removedIdentities).toEqual([
+      'lidl|x | y|2026-12-14|2026-12-20',
+      'lidl|kylling|stor|2026-12-14|2026-12-20',
+    ]);
+    expect(parsed.invalidTombstones).toEqual([]);
   });
 
-  it('serialize reports skipped for an unknown field that cannot be represented in JSON', () => {
-    const offer = { ...makeOffer(), note: () => 'x' } as unknown as Offer;
-    const detailed = serializeStoredOffersDetailed([offer], '{}');
-    expect(detailed.skipped).toBe(1);
-    const written = JSON.parse(detailed.raw) as {
-      lidl: { items: Array<Record<string, unknown>> };
-    };
-    expect(written.lidl.items[0]).toMatchObject({ itemKey: 'kylling', priceOre: 3995 });
-    expect(Object.hasOwn(written.lidl.items[0], 'note')).toBe(false);
+  it('the backfill removes only the precise x | y row and leaves x|y standing', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('R7-præcis-tombstone-husstand');
+    const scope = withHousehold(household.id);
+    scope.weeks.create({
+      year: 2026,
+      week_number: 5,
+      offers: JSON.stringify({
+        lidl: {
+          live: true,
+          day: '',
+          count: 2,
+          items: [
+            validOfferJson({ itemKey: 'x | y', sourceId: 'r7-x-spaces' }),
+            validOfferJson({ itemKey: 'x|y', sourceId: 'r7-x-pipe' }),
+          ],
+        },
+      }),
+    });
+    scope.weeks.create({
+      year: 2026,
+      week_number: 10,
+      offers: JSON.stringify({
+        lidl: {
+          live: false,
+          day: '',
+          count: 0,
+          items: [],
+          removedIdentities: ['lidl|x | y|2026-12-14|2026-12-20'],
+        },
+      }),
+    });
+    resetBackfillMarker();
+    const result = backfillOffersFromWeeks();
+    expect(result).toMatchObject({ inserted: 1, skipped: 0, households: 1 });
+    expect(scope.offers.list().map((r) => r.item_key)).toEqual(['x|y']);
+  });
+});
+
+/* ───────── Round 8: the tombstone itemKey is trimmed at the ends like a post ───────── */
+
+describe('round 8: tombstone itemKey ends are trimmed, internal | spaces survive', () => {
+  it('validateTombstone trims " x " to x, exactly as a post itemKey is stored', () => {
+    expect(validateTombstone('lidl| x |2026-12-14|2026-12-20')).toEqual({
+      ok: true,
+      identity: {
+        store: 'lidl',
+        itemKey: 'x',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      },
+    });
+    expect(parseOfferIdentityString('lidl| x |2026-12-14|2026-12-20')?.itemKey).toBe('x');
   });
 
-  it('through the actions: a stored valid post with note/flyerDay keeps them after saving another offer', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 7 felter-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      scope.weeks.create({
-        year: y,
-        week_number: w,
-        offers: JSON.stringify({
-          lidl: { live: true, day: '', count: 1, items: [withExtras] },
-        }),
-      });
-
-      const added = await withRetry(() =>
-        addOffer(household.id, {
-          store: 'rema',
-          itemKey: 'ny-vare',
-          label: 'Ny vare',
-          priceOre: 1295,
-          validFrom: '2026-12-14',
-          validTo: '2026-12-20',
-        }),
-      );
-      expect(added.ok).toBe(true);
-
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      const written = JSON.parse(storedRaw) as {
-        lidl: { items: Array<Record<string, unknown>> };
-      };
-      const stored = written.lidl.items.find((item) => item.itemKey === 'kylling');
-      expect(stored).toMatchObject({ note: 'bevar mig', flyerDay: 'man' });
-      const reparsed = parseStoredOffers(storedRaw);
-      const offer = reparsed.offers.find((o) => o.itemKey === 'kylling') as unknown as
-        | Record<string, unknown>
-        | undefined;
-      expect(offer?.note).toBe('bevar mig');
-      expect(offer?.flyerDay).toBe('man');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('through the actions: importing a new post with note/flyerDay stores those fields', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(NOW);
-    try {
-      await migrateWithRetry();
-      const household = createHousehold('Runde 7 import-felter-husstand');
-      const scope = withHousehold(household.id);
-      const { year: y, week: w } = isoWeekAndYear(NOW);
-      scope.weeks.create({ year: y, week_number: w });
-
-      const imported = await withRetry(() =>
-        importOffers(household.id, JSON.stringify([withExtras])),
-      );
-      expect(imported.ok).toBe(true);
-
-      const storedRaw = scope.weeks.getByYearWeek(y, w)?.offers ?? '';
-      expect(storedRaw).toContain('bevar mig');
-      expect(storedRaw).toContain('man');
-      const reparsed = parseStoredOffers(storedRaw);
-      const offer = reparsed.offers.find((o) => o.itemKey === 'kylling') as unknown as
-        | Record<string, unknown>
-        | undefined;
-      expect(offer?.note).toBe('bevar mig');
-      expect(offer?.flyerDay).toBe('man');
-    } finally {
-      vi.useRealTimers();
-    }
+  it('a post " x " (stored as x) is removed by tombstone lidl| x |…, while x|y survives the x | y tombstone', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('R8-tombstone-trim-husstand');
+    const scope = withHousehold(household.id);
+    scope.weeks.create({
+      year: 2026,
+      week_number: 5,
+      offers: JSON.stringify({
+        lidl: {
+          live: true,
+          day: '',
+          count: 3,
+          items: [
+            validOfferJson({ itemKey: ' x ', sourceId: 'r8-x-spaces' }),
+            validOfferJson({ itemKey: 'x | y', sourceId: 'r8-x-pipe-spaces' }),
+            validOfferJson({ itemKey: 'x|y', sourceId: 'r8-x-pipe' }),
+          ],
+        },
+      }),
+    });
+    scope.weeks.create({
+      year: 2026,
+      week_number: 10,
+      offers: JSON.stringify({
+        lidl: {
+          live: false,
+          day: '',
+          count: 0,
+          items: [],
+          removedIdentities: [
+            'lidl| x |2026-12-14|2026-12-20',
+            'lidl|x | y|2026-12-14|2026-12-20',
+          ],
+        },
+      }),
+    });
+    resetBackfillMarker();
+    const result = backfillOffersFromWeeks();
+    expect(result).toMatchObject({ inserted: 1, skipped: 0, households: 1 });
+    expect(scope.offers.list().map((r) => r.item_key)).toEqual(['x|y']);
   });
 });

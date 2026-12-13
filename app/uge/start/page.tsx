@@ -1,9 +1,13 @@
 // Week start page (/uge/start): server component. The intro is static markup
 // ported verbatim from design/reference/ugestart.html's phead section.
 // Setup and offers are read server-side from the household's own records
-// (#25): setups.get() via withHousehold(id) and the offers stored in the
-// household's weeks — never from the browser copy. force-dynamic: the page
-// reads the database at request time, so the build never touches it.
+// (#25): setups.get() via withHousehold(id) and the offers that apply to
+// the planned weeks via offers.listValid() — the same table /tilbud reads,
+// so a removed offer cannot reappear in the plan path. The planned week
+// (round 3, fund 1) is the seed week's Monday..Sunday, never today: the
+// view plans weeks 45–47, so offers are fetched for that whole span and
+// the view filters/statuses them against the selected week. force-dynamic:
+// the page reads the database at request time, so the build never touches it.
 //
 // Round 3 (fund 2): the household is never picked by list index. With one
 // household it is used directly; with none, the neutral setup below is
@@ -23,8 +27,14 @@ import {
   withHousehold,
   type Household,
 } from '@/lib/db';
-import { collectStoredOffers } from '@/lib/tilbud/import';
-import { requestedHouseholdId, resolveHouseholdSelection, withRealOffers } from '@/lib/gaffel-weekflow';
+import { offerFromRecord } from '@/lib/tilbud/import';
+import {
+  plannedWeekRange,
+  plannedWeeksRange,
+  requestedHouseholdId,
+  resolveHouseholdSelection,
+  withRealOffers,
+} from '@/lib/gaffel-weekflow';
 import { seedWeek, type Setup } from '@/lib/gaffel-state';
 
 export const metadata: Metadata = {
@@ -163,12 +173,23 @@ export default async function Page({ searchParams }: PageProps = {}) {
       }
     : { ...NEUTRAL_SETUP };
 
-  const offers = scope ? collectStoredOffers(scope.weeks.list().map((week) => week.offers)) : [];
+  /* The planned week (round 3, fund 1): the seed week's Monday..Sunday
+     from its week number + ISO week-year — historical weeks included.
+     Offers are fetched for the whole plannable span (weeks 45–47) so the
+     view can switch weeks; the view filters and statuses them against
+     the selected week. Status is measured against the planned week,
+     never today. */
+  const plannedState = seedWeek(46, setup);
+  const plannedRange = plannedWeekRange(plannedState.week);
+  const fetchRange = plannedWeeksRange();
+  const offers = scope
+    ? scope.offers.listValid(fetchRange.from, fetchRange.to).map(offerFromRecord)
+    : [];
 
   /* The seed week's demo flyers are replaced by the same server-read,
      validated offers step 03 lists, so no demo offer reaches the plan
      path even on first render (#25 round 2). */
-  const seed = withRealOffers(seedWeek(46, setup), offers);
+  const seed = withRealOffers(plannedState, offers, plannedRange);
 
   return (
     <main id="main">

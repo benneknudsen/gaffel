@@ -7,17 +7,21 @@
 // All methods are closures (no `this`), so destructuring them is safe.
 
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lte } from 'drizzle-orm';
+import { isOfferStore, isValidPriceOre } from '../tilbud/model';
 import { getDb } from './client';
 import {
+  offers,
   ownRecipes,
   setups,
   weekItems,
   weeks,
+  type NewOffer,
   type NewOwnRecipe,
   type NewSetup,
   type NewWeek,
   type NewWeekItem,
+  type OfferRecord,
   type OwnRecipeRecord,
   type SetupRecord,
   type UpdateOwnRecipe,
@@ -60,6 +64,108 @@ export function assertOwnership<T extends { household_id: string }>(
 
 function now(): string {
   return new Date().toISOString();
+}
+
+/* YYYY-MM-DD and a real calendar day (same rule as validateImport). */
+const OFFER_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function isCalendarDateString(value: string): boolean {
+  if (!OFFER_DATE_PATTERN.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/* Merge two raw_json texts key-wise: new keys land on top of old ones, no
+   key present before is lost. A missing side wins nothing; when either
+   side is not a JSON object the incoming text replaces the old one. */
+function mergeRawJson(existing: string | null, incoming: string | null): string | null {
+  if (incoming === null) return existing;
+  if (existing === null) return incoming;
+  try {
+    const oldParsed: unknown = JSON.parse(existing);
+    const newParsed: unknown = JSON.parse(incoming);
+    if (isPlainRecord(oldParsed) && isPlainRecord(newParsed)) {
+      return JSON.stringify({ ...oldParsed, ...newParsed });
+    }
+  } catch {
+    /* Not (both) JSON objects: the incoming raw_json wins as-is. */
+  }
+  return incoming;
+}
+
+/* The repository enforces the same invariants validateImport does (issue
+   #25 round 9): a row that could not arrive through the import validation
+   must not be writable through offers.upsert either. Every error names
+   the offending field. `data` is the normalised input; `label` is checked
+   on the raw input (#25 round 4, fund 4): a label that is present but
+   empty/wrong-typed is an error, while an absent label means "the post
+   carried none" — kept from the existing row on update and defaulted to
+   the item key only on insert, so a priceless re-import never degrades a
+   real label to the item key. */
+type NormalizedOfferInput = Omit<NewOffer, 'raw_json'> & { raw_json: string | null };
+
+function validateOfferData(input: NewOffer, data: NormalizedOfferInput): void {
+  const labelValue: unknown = input.label;
+  if (
+    labelValue !== undefined &&
+    (typeof labelValue !== 'string' || !labelValue.trim())
+  ) {
+    throw new Error('label must be a non-empty string');
+  }
+  if (!isOfferStore(data.store)) {
+    throw new Error(
+      `store must be a known store (lidl, rema or netto), got "${data.store}"`,
+    );
+  }
+  if (!data.item_key) {
+    throw new Error('item_key/itemKey must be a non-empty string');
+  }
+  if (data.price_ore !== null && !isValidPriceOre(data.price_ore)) {
+    throw new Error('price_ore/priceOre must be null or a positive integer (øre)');
+  }
+  if (!isCalendarDateString(data.valid_from)) {
+    throw new Error('valid_from/validFrom must be a calendar date (YYYY-MM-DD)');
+  }
+  if (!isCalendarDateString(data.valid_to)) {
+    throw new Error('valid_to/validTo must be a calendar date (YYYY-MM-DD)');
+  }
+  if (data.valid_to < data.valid_from) {
+    throw new Error('valid_to/validTo must be on or after valid_from/validFrom');
+  }
+  if (data.source !== 'manual' && data.source !== 'json') {
+    throw new Error(`source must be "manual" or "json", got "${data.source}"`);
+  }
+  if (data.provenance !== 'user-entered' && data.provenance !== 'user-imported') {
+    throw new Error(
+      `provenance must be "user-entered" or "user-imported", got "${data.provenance}"`,
+    );
+  }
+  /* Source/provenance consistency (#25 round 3, fund 6): "manual" is the
+     household's own typing ("user-entered") and "json" is an imported file
+     ("user-imported"); the crossed pairs are rejected here and by CHECK
+     constraints in db/migrations/0002-offers.sql. */
+  if (
+    (data.source === 'manual' && data.provenance !== 'user-entered') ||
+    (data.source === 'json' && data.provenance !== 'user-imported')
+  ) {
+    throw new Error(
+      `source/provenance mismatch: source "${data.source}" does not pair with provenance ` +
+        `"${data.provenance}" ("manual" requires "user-entered", "json" requires "user-imported")`,
+    );
+  }
+  if (Number.isNaN(new Date(data.imported_at).getTime())) {
+    throw new Error('imported_at/importedAt must be an ISO timestamp');
+  }
 }
 
 export function withHousehold(householdId: string) {
@@ -407,6 +513,205 @@ export function withHousehold(householdId: string) {
     return result.changes > 0;
   }
 
+  // --- offers (#25: household-owned rows, no week_id) ---
+  // Input is the snake_case NewOffer; the camelCase keys of the Offer model
+  // (itemKey, priceOre, …) are also accepted at runtime so callers holding
+  // a validated Offer-shaped object do not need a hand-written remap.
+  function normalizeOfferInput(input: NewOffer): NormalizedOfferInput {
+    const raw = input as unknown as Record<string, unknown>;
+    const pick = (...keys: string[]): unknown => {
+      for (const key of keys) {
+        if (raw[key] !== undefined) return raw[key];
+      }
+      return undefined;
+    };
+    const text = (...keys: string[]): string => {
+      const value = pick(...keys);
+      return typeof value === 'string' ? value : value == null ? '' : String(value);
+    };
+    const itemKey = text('item_key', 'itemKey').trim();
+    const source = text('source') || 'json';
+    const priceValue = pick('price_ore', 'priceOre');
+    const rawJson = pick('raw_json', 'rawJson');
+    return {
+      store: text('store').trim(),
+      item_key: itemKey,
+      /* No item-key fallback here (fund 4): an absent label stays '' so the
+         merge can tell "post carried no label" apart from a real one; the
+         insert path defaults it to the item key. */
+      label: text('label').trim(),
+      price_ore: priceValue == null ? null : (priceValue as number),
+      valid_from: text('valid_from', 'validFrom').trim(),
+      valid_to: text('valid_to', 'validTo').trim(),
+      imported_at: text('imported_at', 'importedAt').trim() || now(),
+      source,
+      source_id: text('source_id', 'sourceId'),
+      provenance:
+        text('provenance').trim() ||
+        (source === 'manual' ? 'user-entered' : 'user-imported'),
+      raw_json: typeof rawJson === 'string' ? rawJson : null,
+    };
+  }
+
+  function listOffers(): OfferRecord[] {
+    return db
+      .select()
+      .from(offers)
+      .where(eq(offers.household_id, householdId))
+      .orderBy(desc(offers.valid_to), asc(offers.store), asc(offers.item_key))
+      .all();
+  }
+
+  function listValidOffers(from: string, to: string): OfferRecord[] {
+    return db
+      .select()
+      .from(offers)
+      .where(
+        and(
+          eq(offers.household_id, householdId),
+          lte(offers.valid_from, to),
+          gte(offers.valid_to, from),
+        ),
+      )
+      .orderBy(desc(offers.valid_to), asc(offers.store), asc(offers.item_key))
+      .all();
+  }
+
+  function findOfferByIdentity(
+    store: string,
+    itemKey: string,
+    validFrom: string,
+    validTo: string,
+  ): OfferRecord | null {
+    const row = db
+      .select()
+      .from(offers)
+      .where(
+        and(
+          eq(offers.household_id, householdId),
+          eq(offers.store, store),
+          eq(offers.item_key, itemKey),
+          eq(offers.valid_from, validFrom),
+          eq(offers.valid_to, validTo),
+        ),
+      )
+      .get();
+    return row ?? null;
+  }
+
+  // Upsert on the identity (household, store, item_key, valid_from,
+  // valid_to). Input is validated first (validateOfferData: known store,
+  // non-empty label/item_key, null-or-positive-integer price, sane dates,
+  // known source/provenance — errors name the field), so schema invariants
+  // hold for direct repository writes too. On conflict the merge is
+  // non-destructive, mirroring the old mergeOffers read model: a priceless
+  // re-import keeps the known price_ore, imported_at of the same identity
+  // is preserved, raw_json is merged key-wise (new keys on top of old, none
+  // lost), and an existing user-entered source/provenance is never
+  // restamped by an imported row. Everything else (price when set,
+  // source_id when set) follows the incoming row; identity and created_at
+  // are always preserved. `label` follows the incoming row only when the
+  // input actually carried one (#25 round 4, fund 4): an absent label — or
+  // one equal to the item key, which is how a missing label used to arrive
+  // defaulted — keeps the existing label, so a priceless later post never
+  // degrades 'Hel kylling, økologisk' to 'kylling'.
+  function upsertOffer(input: NewOffer): OfferRecord {
+    const data = normalizeOfferInput(input);
+    validateOfferData(input, data);
+    const stamp = now();
+    /* Fund 4: did the input actually carry a label? Validation above has
+       already rejected a present-but-empty one, so a carried label is a
+       usable string here. A label equal to the item key is the defaulted
+       form of a missing label and counts as not carried. */
+    const labelCarried =
+      (input as unknown as Record<string, unknown>).label !== undefined &&
+      data.label !== data.item_key;
+    const existing = findOfferByIdentity(
+      data.store,
+      data.item_key,
+      data.valid_from,
+      data.valid_to,
+    );
+    if (existing) {
+      const keepManual = existing.provenance === 'user-entered';
+      db.update(offers)
+        .set({
+          label: labelCarried ? data.label : existing.label,
+          price_ore: data.price_ore ?? existing.price_ore,
+          imported_at: existing.imported_at,
+          source: keepManual ? existing.source : data.source,
+          source_id: data.source_id || existing.source_id,
+          provenance: keepManual ? existing.provenance : data.provenance,
+          raw_json: mergeRawJson(existing.raw_json, data.raw_json),
+          updated_at: stamp,
+        })
+        .where(and(eq(offers.id, existing.id), eq(offers.household_id, householdId)))
+        .run();
+      return db
+        .select()
+        .from(offers)
+        .where(and(eq(offers.id, existing.id), eq(offers.household_id, householdId)))
+        .get() as OfferRecord;
+    }
+    const row: OfferRecord = {
+      ...data,
+      /* Insert path (fund 4): a post that carried no label is stored under
+         its item key, exactly as validateImport always defaulted it. */
+      label: data.label || data.item_key,
+      id: randomUUID(),
+      household_id: householdId,
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    db.insert(offers).values(row).run();
+    return row;
+  }
+
+  // Household-scoped hard delete by row id: true when a row was deleted,
+  // false when no such row exists, OwnershipError on a foreign household's
+  // row (same convention as weeks.remove / ownRecipes.remove).
+  function removeOffer(id: string): boolean {
+    const scopedRow = db
+      .select()
+      .from(offers)
+      .where(and(eq(offers.id, id), eq(offers.household_id, householdId)))
+      .get();
+    const unscopedRow = scopedRow
+      ? undefined
+      : db.select().from(offers).where(eq(offers.id, id)).get();
+    if (!fetchOwned(scopedRow, unscopedRow)) return false;
+    const result = db
+      .delete(offers)
+      .where(and(eq(offers.id, id), eq(offers.household_id, householdId)))
+      .run();
+    return result.changes > 0;
+  }
+
+  // Household-scoped hard delete by offer identity (the browser-state
+  // import applies removedIdentities tombstones through this, #25 round 4
+  // fund 1): true when a row was deleted, false when no row carries that
+  // identity in this household.
+  function removeOfferByIdentity(
+    store: string,
+    itemKey: string,
+    validFrom: string,
+    validTo: string,
+  ): boolean {
+    const result = db
+      .delete(offers)
+      .where(
+        and(
+          eq(offers.household_id, householdId),
+          eq(offers.store, store),
+          eq(offers.item_key, itemKey),
+          eq(offers.valid_from, validFrom),
+          eq(offers.valid_to, validTo),
+        ),
+      )
+      .run();
+    return result.changes > 0;
+  }
+
   return {
     householdId,
 
@@ -441,6 +746,14 @@ export function withHousehold(householdId: string) {
       create: createOwnRecipe,
       update: updateOwnRecipe,
       remove: removeOwnRecipe,
+    },
+
+    offers: {
+      list: listOffers,
+      listValid: listValidOffers,
+      upsert: upsertOffer,
+      remove: removeOffer,
+      removeByIdentity: removeOfferByIdentity,
     },
   };
 }

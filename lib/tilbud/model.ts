@@ -93,6 +93,26 @@ export function isoWeekAndYear(now: Date | string): { year: number; week: number
   return { year, week };
 }
 
+/* Monday..Sunday (YYYY-MM-DD) of an ISO week: the Monday of week 1 is the
+   Monday of the week containing 4 January of the ISO week-year. Computed
+   in UTC at noon so DST cannot shift the range. This is the planned-week
+   range /uge/start reads offers for — historical weeks included, never
+   today's week. */
+export function isoWeekRange(year: number, week: number): { from: string; to: string } {
+  const monday = new Date(Date.UTC(year, 0, 4, 12));
+  monday.setUTCDate(
+    monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7) + (week - 1) * 7,
+  );
+  const sunday = new Date(monday);
+  sunday.setUTCDate(monday.getUTCDate() + 6);
+  return { from: monday.toISOString().slice(0, 10), to: sunday.toISOString().slice(0, 10) };
+}
+
+/* What statusOf measures against: a single day (Date/string, legacy "is it
+   current today") or a planned week's Monday..Sunday range (an offer is
+   current for that week when its validity overlaps the week). */
+export type OfferStatusReference = Date | string | { from: string; to: string };
+
 /* A usable price is a positive whole number of øre up to a sane ceiling
    (10.000.000 øre = 100.000 kr). Zero, negatives, fractions, non-numbers and
    anything above the ceiling are not prices at all (#25 round 2): they are
@@ -109,25 +129,31 @@ export function isValidPriceOre(value: unknown): value is number {
 }
 
 /* An offer is only usable as a current price when it has a valid price (see
-   isValidPriceOre) and today falls inside its validity window. A missing or
-   invalid price is "unknown-price"; a price outside the window is reported
-   "expired" (which in v1 also covers not-yet-valid offers — there is no
-   upcoming state), so expired or unknown prices never appear as current. */
+   isValidPriceOre) and the reference falls inside its validity window. With
+   a Date/string reference that is the single Danish day; with a planned
+   week's {from,to} range it is overlap with that week (the same overlap
+   offers.listValid(from, to) selects), so planning a historical week uses
+   that week's offers — never today's. A missing or invalid price is
+   "unknown-price"; outside the window is reported "expired" (which in v1
+   also covers not-yet-valid offers — there is no upcoming state), so
+   expired or unknown prices never appear as current. */
 export function statusOf(
   offer: Pick<Offer, 'priceOre' | 'validFrom' | 'validTo'>,
-  now: Date | string,
+  now: OfferStatusReference,
 ): OfferStatus {
   if (!isValidPriceOre(offer.priceOre)) {
     return 'unknown-price';
   }
+  if (!(now instanceof Date) && typeof now === 'object') {
+    return offer.validFrom <= now.to && offer.validTo >= now.from ? 'current' : 'expired';
+  }
   const today = danishDay(now);
-  if (today < offer.validFrom || today > offer.validTo) return 'expired';
-  return 'current';
+  return today < offer.validFrom || today > offer.validTo ? 'expired' : 'current';
 }
 
 export function isCurrent(
   offer: Pick<Offer, 'priceOre' | 'validFrom' | 'validTo'>,
-  now: Date | string,
+  now: OfferStatusReference,
 ): boolean {
   return statusOf(offer, now) === 'current';
 }
@@ -142,7 +168,7 @@ export interface OfferSummary {
    actual offer; the other two groups are explicitly not current. */
 export function summarizeOffers(
   offers: readonly Offer[],
-  now: Date | string = new Date(),
+  now: OfferStatusReference = new Date(),
 ): OfferSummary {
   const summary: OfferSummary = { current: [], expired: [], unknownPrice: [] };
   for (const offer of offers) {

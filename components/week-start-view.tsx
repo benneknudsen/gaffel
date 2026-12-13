@@ -63,6 +63,8 @@ import {
   canGenerateFromOffers,
   dayNoteVisible,
   genToastFor,
+  offersInWeekRange,
+  plannedWeekRange,
   selForWeek,
   sigFor,
   summariesFor,
@@ -342,8 +344,10 @@ export function WeekStartView({
 }) {
   const router = useRouter();
   /* Demo flyers in the seed are dropped immediately: the week state only
-     ever carries the server-read offers (same source as step 03). */
-  const initial = withRealOffers(seed || seed46, offers, new Date());
+     ever carries the server-read offers (same source as step 03), measured
+     against the planned week (#25 round 3, fund 1) — never today. */
+  const seedState = seed || seed46;
+  const initial = withRealOffers(seedState, offers, plannedWeekRange(seedState.week));
   const [weekState, setWeekState] = useState<WeekState>(initial);
   const [setup, setSetup] = useState<Setup>(seedSetup);
   const [own, setOwn] = useState<Recipe[]>([]);
@@ -376,13 +380,17 @@ export function WeekStartView({
   const liveSel = sel.filter((k) => weekState.offers[k] && weekState.offers[k].live);
   const sums = summariesFor(weekState, days, sel, zip, readSig, max);
   /* Step 03's summary counts the household's real offers (#25), not the
-     simulated flyer reading. */
-  const nowDate = new Date();
-  const offerSummary = summarizeOffers(offers, nowDate);
+     simulated flyer reading. The planned week is the selected week's
+     Monday..Sunday (round 3, fund 1): step 03 lists only offers valid in
+     that week, and status is measured against it — an offer valid only
+     today is invisible here when another (historical) week is planned. */
+  const plannedRange = plannedWeekRange(weekState.week);
+  const plannedOffers = offersInWeekRange(offers, plannedRange);
+  const offerSummary = summarizeOffers(plannedOffers, plannedRange);
   const stepSums: [string, string, string, string] = [
     sums[0],
     sums[1],
-    offers.length === 0
+    plannedOffers.length === 0
       ? 'Ingen aktuelle tilbud'
       : `${offerSummary.current.length} aktuelle tilbud`,
     sums[3],
@@ -393,6 +401,12 @@ export function WeekStartView({
   const currentCountForStore = (storeKey: string): number =>
     offerSummary.current.filter((offer) => offer.store === storeKey).length;
   const kidLabel = setup.kidName || '';
+  const readEstimate =
+    plannedOffers.length === 0
+      ? 'Ingen aktuelle tilbud — ugen kan planlægges uden tilbud.'
+      : offerSummary.current.length > 0
+        ? `${offerSummary.current.length} aktuelle tilbud fra det, du selv har hentet ind.`
+        : 'Ingen aktuelle tilbud — dine tilbud er udløbet eller mangler pris.';
 
   function toast(msg: string) {
     const id = ++toastIdRef.current;
@@ -404,7 +418,7 @@ export function WeekStartView({
   function commit(next: WeekState) {
     /* Persisted states never carry demo flyers: offers always come from
        the server-read validated list. */
-    const clean = withRealOffers(next, offers, nowDate);
+    const clean = withRealOffers(next, offers, plannedWeekRange(next.week));
     setWeekState(clean);
     save(clean);
   }
@@ -432,7 +446,7 @@ export function WeekStartView({
     }
     /* Persisted states may still carry demo flyers — rebuild their offers
        from the server-read list before anything reads them. */
-    target = withRealOffers(target, offers, new Date());
+    target = withRealOffers(target, offers, plannedWeekRange(target.week));
     if (handedOver) save(target);
     setWeekState(target);
     setDays(target.days.slice());
@@ -522,7 +536,7 @@ export function WeekStartView({
     if (i === 2 && readSig !== sig) setReadSig(sig);
     if (i === 3 && entering) {
       /* the week becomes a draft here; nothing is locked yet */
-      const started = startWeek(withRealOffers(weekState, offers, nowDate), { days, stores: sel, remember }, setup);
+      const started = startWeek(withRealOffers(weekState, offers, plannedRange), { days, stores: sel, remember }, setup);
       commit(started.state);
       setSetup(started.setup);
     }
@@ -565,7 +579,7 @@ export function WeekStartView({
     const idx = weekIdx + delta;
     if (idx < 0 || idx >= WEEK_NOS.length) return;
     const n = WEEK_NOS[idx];
-    const loaded = withRealOffers(load(n, setup), offers, nowDate);
+    const loaded = withRealOffers(load(n, setup), offers, plannedWeekRange(n));
     save(loaded);
     stopRead();
     setReadSig('');
@@ -662,7 +676,7 @@ export function WeekStartView({
       toast('Ingen aktuelle tilbud — “Ud fra tilbud” er deaktiveret, indtil du indtaster eller importerer tilbud.');
       return;
     }
-    const stateForPlan = withRealOffers(weekState, offers, nowDate);
+    const stateForPlan = withRealOffers(weekState, offers, plannedRange);
     const ids = buildPlan(stateForPlan, mode, setup, own);
     if (!ids || ids.length < 4) {
       toast(mode === 'avis' ? 'Der er ikke fire tilbudsretter nok i banken i denne uge' : 'Der er ikke nok retter i banken til et forslag');
@@ -942,16 +956,16 @@ export function WeekStartView({
                are disabled (and toggleStore refuses them too). */
             const storeCurrent = currentCountForStore(k);
             const demoShopDisabled = !hasCurrentOffers && !!FLYERS[k].live;
-            const statusText =
-              storeCurrent > 0
-                ? `${storeCurrent} aktuelle tilbud · fra det, du selv har hentet ind`
-                : demoShopDisabled
-                  ? 'demoavis deaktiveret — ingen aktuelle tilbud'
-                  : FLYERS[k].day
-                    ? sel.indexOf(k) !== -1
-                      ? 'venter til ' + FLYERS[k].day
-                      : 'kommer ' + FLYERS[k].day
-                    : 'ingen aktuelle tilbud i denne butik';
+            let statusText: string;
+            if (storeCurrent > 0) {
+              statusText = `${storeCurrent} aktuelle tilbud · fra det, du selv har hentet ind`;
+            } else if (demoShopDisabled) {
+              statusText = 'demoavis deaktiveret — ingen aktuelle tilbud';
+            } else if (FLYERS[k].day) {
+              statusText = (sel.indexOf(k) !== -1 ? 'venter til ' : 'kommer ') + FLYERS[k].day;
+            } else {
+              statusText = 'ingen aktuelle tilbud i denne butik';
+            }
             return (
               <label className="opt" key={k}>
                 <input
@@ -1047,7 +1061,7 @@ export function WeekStartView({
     </>,
     /* 03 · Dine tilbud */
     <>
-      {offers.length === 0 ? (
+      {plannedOffers.length === 0 ? (
         <div>
           <p>Ingen aktuelle tilbud.</p>
           <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
@@ -1062,15 +1076,14 @@ export function WeekStartView({
         </div>
       ) : (
         <ul className="reads" id="reads">
-          {offers.map((offer) => {
-            const status = statusOf(offer, nowDate);
+          {plannedOffers.map((offer) => {
+            const status = statusOf(offer, plannedRange);
             const storeName = FLYERS[offer.store]?.name ?? offer.store;
-            const statusLabel =
-              status === 'current'
-                ? 'Aktuel'
-                : status === 'expired'
-                  ? 'Udløbet — ikke aktuel'
-                  : 'Ukendt pris — ikke aktuel';
+            const statusLabel = {
+              current: 'Aktuel',
+              expired: 'Udløbet — ikke aktuel',
+              'unknown-price': 'Ukendt pris — ikke aktuel',
+            }[status];
             return (
               <li className="read" key={offerIdentity(offer)}>
                 <span className="read__name">
@@ -1096,11 +1109,7 @@ export function WeekStartView({
         </ul>
       )}
       <p className="estimate" id="readSum" role="status" aria-live="polite">
-        {offers.length === 0
-          ? 'Ingen aktuelle tilbud — ugen kan planlægges uden tilbud.'
-          : offerSummary.current.length > 0
-            ? `${offerSummary.current.length} aktuelle tilbud fra det, du selv har hentet ind.`
-            : 'Ingen aktuelle tilbud — dine tilbud er udløbet eller mangler pris.'}
+        {readEstimate}
       </p>
       <div className="step__nav">
         <button type="button" className="btn btn--line" data-next="1" onClick={() => go(1)}>

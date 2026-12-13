@@ -5,9 +5,15 @@
 // (#25) come from the household's own entries/imports, never from a fetched
 // flyer, and demo matches below are never presented as real offers.
 
-import { FLYERS } from './gaffel-data';
+import { FLYERS, WEEKS, WEEK_NOS } from './gaffel-data';
 import { fmt, isNew, total, type Balance, type PlanMode, type WeekState } from './gaffel-state';
-import { statusOf, type Offer } from './tilbud/model';
+import {
+  isoWeekAndYear,
+  isoWeekRange,
+  statusOf,
+  type Offer,
+  type OfferStatusReference,
+} from './tilbud/model';
 
 export interface FlyerStatusView {
   bold: string | null;
@@ -80,9 +86,45 @@ export function resolveHouseholdSelection<T extends { id: string }>(
   if (households.length === 0) return { kind: 'none' };
   const raw = requestedHouseholdId(requestedId);
   if (!raw) return { kind: 'choose', households };
-  const found = lookup ? lookup(raw) : (households.find((h) => h.id === raw) ?? null);
-  const household = found ? (households.find((h) => h.id === found.id) ?? null) : null;
+  const found = lookup ? lookup(raw) : households.find((h) => h.id === raw);
+  const household = found ? households.find((h) => h.id === found.id) : undefined;
   return household ? { kind: 'selected', household } : { kind: 'choose', households };
+}
+
+/* ───────── The planned week (#25 round 3, fund 1) ─────────
+   /uge/start plans weeks 45–47 (the WEEKS demo weeks, Nov 2026), never
+   "today": offers are read for the selected week's Monday..Sunday and
+   status is measured against that week, so a historical week's offers
+   are usable and an offer valid only today cannot make a shop live in a
+   planned week it does not cover. WeekState carries only the week
+   number; the ISO week-year comes from the WEEKS entry's date (2026 for
+   45–47), falling back to the current ISO week-year. */
+
+/* Monday..Sunday of the planned ISO week `week` (year + ISO week). */
+export function plannedWeekRange(week: number, year?: number): { from: string; to: string } {
+  const weekYear =
+    year ?? (WEEKS[week] ? Number(WEEKS[week].today.slice(0, 4)) : isoWeekAndYear(new Date()).year);
+  return isoWeekRange(weekYear, week);
+}
+
+/* Monday of the first plannable week .. Sunday of the last: the range the
+   server page fetches with offers.listValid(), so every week the view can
+   switch to (45–47) has its offers available; the view then filters to
+   the selected week. */
+export function plannedWeeksRange(): { from: string; to: string } {
+  return {
+    from: plannedWeekRange(WEEK_NOS[0]).from,
+    to: plannedWeekRange(WEEK_NOS[WEEK_NOS.length - 1]).to,
+  };
+}
+
+/* The offers whose validity overlaps a planned week's Monday..Sunday —
+   the same overlap listValid(from, to) selects. */
+export function offersInWeekRange(
+  offers: readonly Offer[],
+  range: { from: string; to: string },
+): Offer[] {
+  return offers.filter((offer) => offer.validFrom <= range.to && offer.validTo >= range.from);
 }
 
 /* ───────── Real offers feed the week state (#25 round 2) ─────────
@@ -90,15 +132,17 @@ export function resolveHouseholdSelection<T extends { id: string }>(
    (live shops with invented counts). Those must never reach step 04 or
    plan generation: the week state's offers map is rebuilt from the
    server-read, validated household offers — the same source step 03
-   lists — so a shop is only "live" when it actually holds a current
-   offer, and with zero current offers no shop is live at all. */
+   lists — so a shop is only "live" when it holds an offer current for
+   the planned week, and with zero such offers no shop is live at all.
+   Callers in the week-start view pass the planned week's range as the
+   status reference, never today. */
 
 /* Build the WeekState offers map solely from validated real offers:
    per shop, live iff it holds at least one current offer, count = that
    shop's current offers. Demo counts/days from the seed are dropped. */
 export function offersFromRealOffers(
   realOffers: readonly Offer[],
-  now: Date | string = new Date(),
+  now: OfferStatusReference = new Date(),
 ): WeekState['offers'] {
   const offers: WeekState['offers'] = {};
   for (const storeKey of Object.keys(FLYERS)) {
@@ -114,7 +158,7 @@ export function offersFromRealOffers(
 export function withRealOffers(
   state: WeekState,
   realOffers: readonly Offer[],
-  now: Date | string = new Date(),
+  now: OfferStatusReference = new Date(),
 ): WeekState {
   return { ...state, offers: offersFromRealOffers(realOffers, now) };
 }

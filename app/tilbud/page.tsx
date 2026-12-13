@@ -1,7 +1,8 @@
-// Offers page (/tilbud): server component. Reads the household's weeks
-// through withHousehold(id).weeks.list() and hands the flattened offers to
-// the client editor. force-dynamic: this page reads the database at request
-// time, so the build never touches it (same pattern as /import and /setup).
+// Offers page (/tilbud): server component. Reads the household's offers
+// rows through withHousehold(id).offers.list() and hands them (mapped to
+// the Offer shape) to the client editor. force-dynamic: this page reads
+// the database at request time, so the build never touches it (same
+// pattern as /import and /setup).
 //
 // Round 3 (fund 2): the household is never picked by list index. With one
 // household it is used directly; with several, only an explicit
@@ -29,7 +30,7 @@ import {
   type Household,
 } from '../../lib/db';
 import { requestedHouseholdId, resolveHouseholdSelection } from '../../lib/gaffel-weekflow';
-import { collectWeekOffersDetailed } from '../../lib/tilbud/import';
+import { offerFromRecord } from '../../lib/tilbud/import';
 import { OfferEditor } from '../../components/tilbud/offer-editor';
 
 export const metadata: Metadata = {
@@ -147,16 +148,15 @@ export default async function Page({ searchParams }: PageProps = {}) {
     );
   } else {
     const household = selection.household;
-    const weeks = withHousehold(household.id).weeks.list();
-    for (const week of weeks) assertOwnership(household.id, week);
-    /* Round 6: detailed read — current week's posts shadow older ones,
-       removal tombstones apply, and the skipped count reaches the UI. */
-    const detailed = collectWeekOffersDetailed(weeks);
+    const records = withHousehold(household.id).offers.list();
+    for (const record of records) assertOwnership(household.id, record);
+    /* Table rows only: there is no stored-skipped count any more (import
+       validation reports its own skipped on the action result). */
     content = (
       <OfferEditor
         householdId={household.id}
-        initialOffers={detailed.offers}
-        initialSkipped={detailed.skipped}
+        initialOffers={records.map(offerFromRecord)}
+        initialSkipped={0}
         nowIso={new Date().toISOString()}
       />
     );

@@ -12,7 +12,16 @@
 
 import { DISHES } from '../gaffel-data';
 import { isoWeekAndYear as danishIsoWeekAndYear } from '../tilbud/model';
+import {
+  createOffersReplayGuard,
+  newOfferFromOffer,
+  parseStoredOffers,
+  validateTombstone,
+  type InvalidTombstone,
+  type ParsedOfferIdentity,
+} from '../tilbud/import';
 import type {
+  NewOffer,
   NewOwnRecipe,
   NewSetup,
   NewWeek,
@@ -57,7 +66,7 @@ export const BROWSER_KEY_MAPPING = [
     keyPattern: 'gaffel-uge-*-v1',
     kind: 'week',
     target:
-      'weeks (one row per week key) + week_items (dish/item/extra lines from the week record)',
+      'weeks (one row per week key; its offers column is never written) + week_items (dish/item/extra lines) + offers (the week record\'s offers, as offers rows in the same household)',
   },
   {
     keyPattern: 'gaffel-egne-reter',
@@ -78,8 +87,10 @@ export interface ImportCounts {
   weeks: number;
   ownRecipes: number;
   weekItems: number;
+  /** Valid offers carried by the weeks' records (they import into the offers table). */
+  offers: number;
   activeWeek: number;
-  /** setup + weeks + ownRecipes (week_items belong to their week). */
+  /** setup + weeks + ownRecipes (week_items and offers belong to their week). */
   total: number;
 }
 
@@ -104,15 +115,36 @@ export interface ImportPreview {
   errors: ImportError[];
   activeWeek: ActiveWeekInfo | null;
   records: PreviewRecord[];
-  /** Valid records that commit() would write (all of them without a scope). */
+  /** Valid records commit() would write, offers included (#25 round 7,
+      fund 2: `counts.total + counts.offers`, minus what already exists
+      unless overwrite is set; all of them without a scope). */
   wouldImport: number;
-  /** Valid records already present when a scope was given. */
+  /** Valid records (offers included) already present when a scope was given. */
   existing: number;
 }
 
 export interface CommitResult {
   imported: number;
   skipped: number;
+  /** Offers written to the offers table by this commit. */
+  offersImported: number;
+  /** Offers not written: invalid/malformed offers and tombstones, offers for identities that existed before this import, failed upserts. */
+  offersSkipped: number;
+  /** Valid tombstones (`removedIdentities`) that actually removed a row
+      created earlier in this run, applied before their week's posts
+      (#25 round 6, fund 2: an absent identity removed nothing). */
+  offersRemoved: number;
+  /** Valid tombstones whose identity was absent in this run (never created
+      here and not pre-existing): nothing was removed and nothing skipped. */
+  offersAbsent: number;
+  /**
+   * Informational skips (#25 round 7, fund 2): offers/tombstones skipped
+   * only because their identity already existed before this import (the
+   * idempotent re-import case). They are counted in `offersSkipped` too,
+   * but they are NOT errors — a repeated import is expected, not a failure —
+   * so they live in this own list instead of `errors`.
+   */
+  skippedPreExisting: ImportError[];
   errors: ImportError[];
   unknownKeys: string[];
   foundKeys: string[];
@@ -340,8 +372,29 @@ interface ParsedWeek {
   key: string;
   weekNumber: number;
   year: number;
-  data: NewWeek;
+  /** The week row, or null when a strict week field failed to parse
+      (#25 round 6, fund 1): then weekError carries the message and only
+      the week row/week_items are skipped — the week's offers and
+      tombstones still run. */
+  data: NewWeek | null;
+  /** Danish, user-facing error for the failed week row, or null when the
+      week row parsed. */
+  weekError: string | null;
   items: Array<Omit<NewWeekItem, 'week_id'>>;
+  /** Offers of the week record ready for scope.offers.upsert: valid posts
+      plus price-invalid posts preserved as NULL-price rows. */
+  offers: NewOffer[];
+  /** Validated tombstones of the week record, applied before its posts
+      (same replay order as the offers backfill, fund 1). */
+  removedIdentities: ParsedOfferIdentity[];
+  /** Malformed tombstones of the week record, with their raw values
+      (#25 round 5, fund 3): counted in offersSkipped and reported. */
+  invalidTombstones: InvalidTombstone[];
+  /** How many offers of the week record had no preservable row (skipped),
+      malformed tombstones included. */
+  offersSkipped: number;
+  /** Danish, user-facing errors for the skipped offers. */
+  offerErrors: string[];
 }
 
 /**
@@ -364,26 +417,22 @@ function parseWeekKey(key: string): { weekNumber: number; year: number | null } 
   );
 }
 
-function parseWeek(
-  raw: string,
+/**
+ * The strict week row + its week_items (#25 round 6, fund 1): every field
+ * here is validated strictly and throws on the first bad one. parseWeek
+ * calls this in its own try, after the week's offers/tombstones have been
+ * read, so a bad week field fails only this row — never the offers.
+ */
+function parseWeekRow(
+  parsed: UnknownRecord,
   key: string,
-  activeYear: number | null,
-  now: Date,
-): ParsedWeek {
-  const { weekNumber: keyWeek, year: keyYear } = parseWeekKey(key);
-  if (!Number.isInteger(keyWeek) || keyWeek < 1 || keyWeek > 53) {
-    throw new Error(`Ugenummeret i "${key}" er ugyldigt, og nøglen blev sprunget over.`);
-  }
-  const parsed = parseJson(raw, key);
-  if (!isRecord(parsed)) {
-    throw new Error(`Ugen i "${key}" er ikke et objekt og blev sprunget over.`);
-  }
+  keyWeek: number,
+  year: number,
+): { data: NewWeek; items: Array<Omit<NewWeekItem, 'week_id'>> } {
   const status = stringField(parsed, 'weekStatus', key, 'new');
   if (status !== 'new' && status !== 'draft' && status !== 'locked') {
     throw new Error(`Status "${status}" i "${key}" kendes ikke, og ugen blev sprunget over.`);
   }
-  const year = keyYear ?? activeYear ?? isoWeekYear(now);
-
   const pick = recordField(parsed, 'pick', key);
   const recipe = recordField(parsed, 'recipe', key);
   const lock = recordField(parsed, 'lock', key);
@@ -454,9 +503,7 @@ function parseWeek(
   });
 
   return {
-    key,
-    weekNumber: keyWeek,
-    year,
+    items,
     data: {
       year,
       week_number: keyWeek,
@@ -465,9 +512,102 @@ function parseWeek(
       stores: JSON.stringify(stringArrayField(parsed, 'stores', key)),
       store: stringField(parsed, 'store', key, 'lidl'),
       news: stringField(parsed, 'news', key, ''),
-      offers: JSON.stringify(recordField(parsed, 'offers', key)),
     },
+  };
+}
+
+function parseWeek(
+  raw: string,
+  key: string,
+  activeYear: number | null,
+  now: Date,
+): ParsedWeek {
+  const { weekNumber: keyWeek, year: keyYear } = parseWeekKey(key);
+  if (!Number.isInteger(keyWeek) || keyWeek < 1 || keyWeek > 53) {
+    throw new Error(`Ugenummeret i "${key}" er ugyldigt, og nøglen blev sprunget over.`);
+  }
+  const parsed = parseJson(raw, key);
+  if (!isRecord(parsed)) {
+    throw new Error(`Ugen i "${key}" er ikke et objekt og blev sprunget over.`);
+  }
+
+  /* Offers and tombstones FIRST (#25 round 6, fund 1): the week's offers
+     are household-owned rows, not week-owned, so a strict week field that
+     fails in parseWeekRow below (checked, weekStatus, pick, days, ...)
+     must fail only the week row — never drop the week's tombstones or
+     posts with it. parseStoredOffers never throws (it validates item by
+     item), so reading the offers before the week fields is safe.
+     The week record's offers (#25) import into the offers table through
+     the household scope, never into weeks.offers (dead column):
+     parseStoredOffers reads every stored shape (store buckets with items,
+     a bare array, { offers: [...] }) and validates item by item; valid
+     offers become NewOffer rows, and price-invalid ones are preserved as
+     NULL-price rows — exactly as the offers backfill preserves them
+     (round 3, fund 5), preserved first so valid posts merge over them.
+     Only posts with no preservable row are reported and skipped, without
+     blocking the rest. A legacy flyer map without items simply carries
+     no offers. */
+  const storedOffers = parseStoredOffers(JSON.stringify(parsed.offers ?? {}), { now });
+  const offers: NewOffer[] = [
+    ...storedOffers.preservedInvalid,
+    ...storedOffers.offers.map((offer) => newOfferFromOffer(offer)),
+  ];
+  /* Valid tombstones go through the shared validateTombstone; malformed
+     ones carry their raw value and are reported/counted below. */
+  const removedIdentities: ParsedOfferIdentity[] = [];
+  for (const identity of storedOffers.removedIdentities) {
+    const checked = validateTombstone(identity);
+    if (checked.ok) removedIdentities.push(checked.identity);
+  }
+  const offerErrors = [
+    ...storedOffers.invalidItems
+      .filter((item) => item.preservedRow === null)
+      .map(
+        (item) =>
+          `Tilbuddet ${item.identity} i "${key}" kunne ikke læses ` +
+          `(${item.errors.join('; ')}) og blev sprunget over.`,
+      ),
+    ...storedOffers.invalidTombstones.map(
+      (tombstone) =>
+        `Tombstonen ${tombstone.identity} i "${key}" kunne ikke læses ` +
+        `(ugyldig identitet; rå værdi: ${tombstone.rawJson ?? ''}) og blev sprunget over.`,
+    ),
+  ];
+
+  const year = keyYear ?? activeYear ?? isoWeekYear(now);
+
+  /* The strict week fields in their own try (fund 1): any failure is
+     reported as weekError and skips only the week row and its week_items;
+     the offers/tombstones read above still run in commit(). */
+  let data: NewWeek | null = null;
+  let items: Array<Omit<NewWeekItem, 'week_id'>> = [];
+  let weekError: string | null = null;
+  try {
+    const weekRow = parseWeekRow(parsed, key, keyWeek, year);
+    data = weekRow.data;
+    items = weekRow.items;
+  } catch (err) {
+    weekError =
+      err instanceof Error
+        ? err.message
+        : `Ugen i "${key}" kunne ikke læses og blev sprunget over.`;
+  }
+
+  return {
+    key,
+    weekNumber: keyWeek,
+    year,
+    data,
+    weekError,
     items,
+    offers,
+    removedIdentities,
+    invalidTombstones: storedOffers.invalidTombstones,
+    /* Only posts without a preservable row count as skipped — preserved
+       NULL-price rows import like valid ones (fund 5); malformed
+       tombstones are already counted in storedOffers.skipped (fund 3). */
+    offersSkipped: storedOffers.skipped,
+    offerErrors,
   };
 }
 
@@ -588,7 +728,12 @@ function parseSnapshot(snapshot: Record<string, string>, now: Date): ParsedImpor
       if (kind === 'setup') {
         setup = { key, data: parseSetup(snapshot[key], key) };
       } else if (kind === 'week') {
-        weeks.push(parseWeek(snapshot[key], key, activeRawYear, now));
+        const week = parseWeek(snapshot[key], key, activeRawYear, now);
+        weeks.push(week);
+        /* A failed week row is reported here (fund 1); the week's offers
+           and tombstones still run in commit() and still count below. */
+        if (week.weekError) errors.push({ key, message: week.weekError });
+        for (const message of week.offerErrors) errors.push({ key, message });
       } else if (kind === 'ownRecipes') {
         for (const entry of parseOwnRecipes(snapshot[key], key)) {
           if (entry.data === null) {
@@ -611,15 +756,28 @@ function parseSnapshot(snapshot: Record<string, string>, now: Date): ParsedImpor
     }
   }
 
-  const weekItems = weeks.reduce((sum, w) => sum + w.items.length, 0);
+  /* Replay the weeks in (year, weekNumber) order (#25 round 4, fund 2) —
+     the same order the backfill's ORDER BY year, week_number uses, so a
+     later week's post/tombstone lands on top of an earlier week's exactly
+     as in the backfill. Sorting the raw keys lexicographically instead
+     would replay week 10 before week 5 ('gaffel-uge-10-v1' < 'gaffel-uge-5-v1'). */
+  weeks.sort((a, b) => a.year - b.year || a.weekNumber - b.weekNumber);
+
+  /* Only weeks whose row parsed count as weeks/week_items; the offers of
+     every week count, including a failed week row's — they still import
+     (fund 1). */
+  const validWeeks = weeks.filter((w) => w.data !== null);
+  const weekItems = validWeeks.reduce((sum, w) => sum + w.items.length, 0);
+  const offers = weeks.reduce((sum, w) => sum + w.offers.length, 0);
   const setupCount = setup ? 1 : 0;
   const counts: ImportCounts = {
     setup: setupCount,
-    weeks: weeks.length,
+    weeks: validWeeks.length,
     ownRecipes: ownRecipes.length,
     weekItems,
+    offers,
     activeWeek: activeWeek ? 1 : 0,
-    total: setupCount + weeks.length + ownRecipes.length,
+    total: setupCount + validWeeks.length + ownRecipes.length,
   };
 
   return {
@@ -639,7 +797,10 @@ function parseSnapshot(snapshot: Record<string, string>, now: Date): ParsedImpor
 /**
  * Count what would be imported, without writing anything. With a scope,
  * records are also classified as new/existing (reads only). Without one,
- * every valid record counts as wouldImport.
+ * every valid record counts as wouldImport. Offers count too (#25 round 7,
+ * fund 2): a snapshot whose week rows all failed but which still carries
+ * offers is importable, so wouldImport is total + offers (minus existing
+ * offers/records when a scope is given and overwrite is not set).
  */
 export function preview(source: BrowserStateSource, options: PreviewOptions = {}): ImportPreview {
   const now = options.now ?? new Date();
@@ -657,6 +818,9 @@ export function preview(source: BrowserStateSource, options: PreviewOptions = {}
     });
   }
   for (const week of parsed.weeks) {
+    /* A week whose row failed to parse is not an importable record (its
+       error is in preview.errors); its offers still count in counts.offers. */
+    if (!week.data) continue;
     const exists = scope
       ? scope.weeks.getByYearWeek(week.year, week.weekNumber) != null
       : false;
@@ -687,7 +851,25 @@ export function preview(source: BrowserStateSource, options: PreviewOptions = {}
     }
   }
 
-  const existingCount = records.filter((r) => r.status === 'existing').length;
+  /* Existing offers count too (fund 2): offers are not PreviewRecords, but
+     a scope that already holds an offer identity makes a re-import of that
+     offer a skip (unless overwrite), so it must leave wouldImport. Keys come
+     from one builder (offerKey), joined with NUL so an itemKey containing
+     `|` cannot alias another. */
+  const offerKey = (row: Pick<NewOffer, 'store' | 'item_key' | 'valid_from' | 'valid_to'>) =>
+    [row.store, row.item_key, row.valid_from, row.valid_to].join('\u0000');
+  let existingOfferCount = 0;
+  if (scope) {
+    const existingOfferKeys = new Set(scope.offers.list().map(offerKey));
+    for (const week of parsed.weeks) {
+      for (const offer of week.offers) {
+        if (existingOfferKeys.has(offerKey(offer))) existingOfferCount++;
+      }
+    }
+  }
+  const existingCount =
+    records.filter((r) => r.status === 'existing').length + existingOfferCount;
+  const overwrite = options.overwrite === true;
   return {
     counts: parsed.counts,
     foundKeys: parsed.foundKeys,
@@ -695,7 +877,8 @@ export function preview(source: BrowserStateSource, options: PreviewOptions = {}
     errors: parsed.errors,
     activeWeek: parsed.activeWeek,
     records,
-    wouldImport: parsed.counts.total - existingCount,
+    wouldImport:
+      parsed.counts.total + parsed.counts.offers - (overwrite ? 0 : existingCount),
     existing: existingCount,
   };
 }
@@ -732,9 +915,17 @@ export function commit(
   const parsed = parseSnapshot(snapshotFromSource(source), now);
 
   const errors: ImportError[] = [...parsed.errors];
+  /* Informational pre-existing skips (round 7, fund 2): kept out of
+     `errors` — re-importing the same snapshot is expected idempotence,
+     not a failure. */
+  const skippedPreExisting: ImportError[] = [];
   const conflicts: string[] = [];
   let imported = 0;
   let skipped = 0;
+  let offersImported = 0;
+  let offersSkipped = 0;
+  let offersRemoved = 0;
+  let offersAbsent = 0;
 
   // setup
   if (parsed.setup) {
@@ -752,50 +943,146 @@ export function commit(
     }
   }
 
-  // weeks + week_items
+  /* The shared snapshot-replay guard (#25 round 5, fund 2): the same
+     guard the offers backfill uses, so a tombstone here may only remove
+     identities this import created earlier in this run, and a post for a
+     pre-existing identity (a manual row included) is skipped instead of
+     overwriting or degrading it. With overwrite (#25 round 7, fund 3) the
+     guard's pre-existing check is bypassed for offers too, so the flag
+     replaces existing offer rows (posts and tombstones) exactly as it
+     already did weeks/setup — the backfill passes no overwrite and keeps
+     the protection. */
+  const replay = createOffersReplayGuard(() => scope, { overwrite });
+
+  /* One informational pre-existing skip (round 7, fund 2): counted in
+     offersSkipped, warned and listed — never an error. `kind` is the
+     log/Danish noun; overwrite never reaches here (fund 3, via the guard). */
+  const recordSkippedPreExisting = (
+    weekKey: string,
+    weekLabel: string,
+    identity: string,
+    kind: 'offer' | 'tombstone',
+  ): void => {
+    offersSkipped++;
+    console.warn(
+      `[browser-import] skipped ${kind} for pre-existing identity ` +
+        `household=${scope.householdId} week=${weekLabel} identity=${identity}`,
+    );
+    skippedPreExisting.push({
+      key: weekKey,
+      message:
+        `${kind === 'tombstone' ? 'Tombstonen' : 'Tilbuddet'} ${identity} i "${weekKey}" blev sprunget over, ` +
+        `fordi tilbuddet fandtes før importen.`,
+    });
+  };
+
+  // weeks + week_items + offers (offers rows, never weeks.offers)
   for (const week of parsed.weeks) {
+    offersSkipped += week.offersSkipped;
+    const weekLabel = `${week.year}-W${week.weekNumber}`;
+    // Malformed tombstones: already counted in offersSkipped; log each.
+    for (const tombstone of week.invalidTombstones) {
+      console.warn(
+        `[browser-import] skipped malformed tombstone household=${scope.householdId} ` +
+          `week=${weekLabel} identity=${tombstone.identity} raw=${tombstone.rawJson ?? ''}`,
+      );
+    }
     try {
-      const existing = scope.weeks.getByYearWeek(week.year, week.weekNumber);
-      if (existing && !overwrite) {
-        skipped++;
-        conflicts.push(week.key);
-        continue;
-      }
-      let weekId: string;
-      if (existing) {
-        scope.weeks.update(existing.id, {
-          status: week.data.status,
-          days: week.data.days,
-          stores: week.data.stores,
-          store: week.data.store,
-          news: week.data.news,
-          offers: week.data.offers,
-        });
-        weekId = existing.id;
-      } else {
-        weekId = scope.weeks.create(week.data).id;
-      }
-      const existingItems = existing ? scope.weekItems.list(weekId) : [];
-      const byKindSlot = new Map(existingItems.map((i) => [`${i.kind}:${i.slot}`, i]));
-      const wanted = new Set<string>();
-      for (const item of week.items) {
-        const mapKey = `${item.kind}:${item.slot}`;
-        wanted.add(mapKey);
-        const current = byKindSlot.get(mapKey);
-        if (current) {
-          scope.weekItems.update(current.id, item);
+      /* The week row and its week_items run only when the strict week
+         fields parsed (#25 round 6, fund 1): a failed week field is
+         already reported in errors (weekError) and skips only this row —
+         the week's tombstones and offers below always run. */
+      const weekData = week.data;
+      if (weekData) {
+        const existing = scope.weeks.getByYearWeek(week.year, week.weekNumber);
+        /* A week conflict skips ONLY the week row and its week_items
+           (#25 round 5, fund 1): the week's tombstones and offers are
+           household-owned rows, not week-owned, and always run below —
+           otherwise a tombstone in an already-existing week (e.g. the
+           current week, whose row another path created) would never be
+           applied and the deleted offer would survive. */
+        if (existing && !overwrite) {
+          skipped++;
+          conflicts.push(week.key);
         } else {
-          scope.weekItems.create({ ...item, week_id: weekId });
+          try {
+            let weekId: string;
+            if (existing) {
+              scope.weeks.update(existing.id, {
+                status: weekData.status,
+                days: weekData.days,
+                stores: weekData.stores,
+                store: weekData.store,
+                news: weekData.news,
+              });
+              weekId = existing.id;
+            } else {
+              weekId = scope.weeks.create(weekData).id;
+            }
+            const existingItems = existing ? scope.weekItems.list(weekId) : [];
+            const byKindSlot = new Map(existingItems.map((i) => [`${i.kind}:${i.slot}`, i]));
+            const wanted = new Set<string>();
+            for (const item of week.items) {
+              const mapKey = `${item.kind}:${item.slot}`;
+              wanted.add(mapKey);
+              const current = byKindSlot.get(mapKey);
+              if (current) {
+                scope.weekItems.update(current.id, item);
+              } else {
+                scope.weekItems.create({ ...item, week_id: weekId });
+              }
+            }
+            // Overwrite is an explicit sync: lines no longer in the browser
+            // state are removed. Without overwrite we never get here.
+            if (existing && overwrite) {
+              for (const stale of existingItems) {
+                if (!wanted.has(`${stale.kind}:${stale.slot}`)) scope.weekItems.remove(stale.id);
+              }
+            }
+            imported++;
+          } catch (err) {
+            errors.push(writeError(week.key, err));
+          }
         }
       }
-      // Overwrite is an explicit sync: lines no longer in the browser
-      // state are removed. Without overwrite we never get here.
-      if (existing && overwrite) {
-        for (const stale of existingItems) {
-          if (!wanted.has(`${stale.kind}:${stale.slot}`)) scope.weekItems.remove(stale.id);
+      /* Tombstones first, before this week's posts, through the shared
+         guard: pre-existing identities are skipped, never deleted (unless
+         overwrite, fund 3). A skip here is informational (fund 2): counted
+         in offersSkipped and listed in skippedPreExisting, never an error. */
+      for (const tombstone of week.removedIdentities) {
+        try {
+          const outcome = replay.removeByIdentity(scope.householdId, tombstone);
+          if (outcome.status === 'skipped-pre-existing') {
+            recordSkippedPreExisting(week.key, weekLabel, outcome.identity, 'tombstone');
+          } else if (outcome.status === 'removed') {
+            offersRemoved++;
+          } else {
+            /* 'absent' (fund 2): the identity was never created in this run
+               and is not pre-existing, so nothing was removed — counted
+               separately, never as a removal. */
+            offersAbsent++;
+          }
+        } catch (err) {
+          offersSkipped++;
+          errors.push(writeError(week.key, err));
         }
       }
-      imported++;
+      // Offers through the same guard: pre-existing identities are skipped
+      // (informational, fund 2 — own list, not errors) unless overwrite
+      // (fund 3); run-created ones merge via the common upsert.
+      for (const offer of week.offers) {
+        try {
+          const outcome = replay.upsert(scope.householdId, offer);
+          if (outcome.status === 'skipped-pre-existing') {
+            recordSkippedPreExisting(week.key, weekLabel, outcome.identity, 'offer');
+          } else {
+            offersImported++;
+          }
+        } catch (err) {
+          offersSkipped++;
+          errors.push(writeError(week.key, err));
+        }
+      }
     } catch (err) {
       errors.push(writeError(week.key, err));
     }
@@ -812,11 +1099,9 @@ export function commit(
       if (existing && !overwrite) {
         skipped++;
         if (!conflicts.includes(key)) conflicts.push(key);
-      } else if (existing) {
-        scope.ownRecipes.update(existing.id, { ...data });
-        imported++;
       } else {
-        scope.ownRecipes.create(data);
+        if (existing) scope.ownRecipes.update(existing.id, { ...data });
+        else scope.ownRecipes.create(data);
         imported++;
       }
     } catch (err) {
@@ -827,6 +1112,11 @@ export function commit(
   return {
     imported,
     skipped,
+    offersImported,
+    offersSkipped,
+    offersRemoved,
+    offersAbsent,
+    skippedPreExisting,
     errors,
     unknownKeys: parsed.unknownKeys,
     foundKeys: parsed.foundKeys,

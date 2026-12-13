@@ -42,19 +42,24 @@ afterEach(() => {
 });
 
 describe('migrations', () => {
-  it('applies 0001-init once on an empty database and is idempotent on rerun', () => {
+  it('applies 0001-init and 0002-offers once on an empty database and is idempotent on rerun', () => {
     const first = migrate();
-    expect(first.applied).toHaveLength(1);
-    expect(first.applied[0]).toBe('0001-init');
+    expect(first.applied).toEqual(['0001-init', '0002-offers']);
 
     const second = migrate();
     expect(second.applied).toHaveLength(0);
     expect(second.skipped).toContain('0001-init');
+    expect(second.skipped).toContain('0002-offers');
 
+    /* Two SQL versions plus the offers-backfill marker (#25). */
     const count = getDb()
       .$client.prepare('SELECT COUNT(*) AS n FROM _migrations')
       .get() as { n: number };
-    expect(count.n).toBe(1);
+    expect(count.n).toBe(3);
+    const marker = getDb()
+      .$client.prepare("SELECT version FROM _migrations WHERE version = 'backfill-offers-v1'")
+      .get();
+    expect(marker).toBeTruthy();
     expect(fs.existsSync(dbPath)).toBe(true);
   });
 
@@ -104,7 +109,7 @@ describe('migrations', () => {
     }
   });
 
-  it('has no schema drift: PRAGMA table_info matches Object.keys(schema.<table>) for all five tables', () => {
+  it('has no schema drift: PRAGMA table_info matches Object.keys(schema.<table>) for all six tables', () => {
     migrate();
     const sqlite = getDb().$client;
     const tables: Array<[string, string[]]> = [
@@ -113,6 +118,7 @@ describe('migrations', () => {
       ['weeks', Object.keys(schema.weeks)],
       ['week_items', Object.keys(schema.weekItems)],
       ['own_recipes', Object.keys(schema.ownRecipes)],
+      ['offers', Object.keys(schema.offers)],
     ];
     for (const [table, schemaColumns] of tables) {
       const rows = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{

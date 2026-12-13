@@ -68,7 +68,7 @@ export function OfferEditor({
 }: {
   householdId: string;
   initialOffers: Offer[];
-  /** Stored items that could not be read and are not shown (#25 round 6). */
+  /** Items skipped by the last import validation (#25). */
   initialSkipped?: number;
   nowIso: string;
 }) {
@@ -95,9 +95,9 @@ export function OfferEditor({
     return hit ? hit.slice(prefix.length) : undefined;
   }
 
-  /* Manual errors without an offers[0].<field> prefix (e.g. a locked
-     current week, or a failed removal) have no field to attach to —
-     they are shown as a general alert below instead of disappearing. */
+  /* Manual errors without an offers[0].<field> prefix (e.g. a failed
+     removal) have no field to attach to — they are shown as a general
+     alert below instead of disappearing. */
   const genericManualErrors = manualErrors.filter((error) => !error.startsWith('offers[0].'));
 
   const storeError = fieldMessage('store');

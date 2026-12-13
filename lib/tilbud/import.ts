@@ -1,38 +1,40 @@
-// Offer import validation and merging (issue #25).
+// Offer import validation (#25 offers-table migration).
 //
 // validateImport() takes unknown JSON (a parsed value, or raw JSON text from
-// the textarea) and either returns normalised offers or concrete per-field
-// errors with paths like `offers[2].priceOre: skal være heltal i øre`.
+// the textarea) and returns normalised offers as NewOffer rows (snake_case,
+// ready for withHousehold().offers.upsert()), concrete per-field errors with
+// paths like `offers[2].priceOre: skal være heltal i øre` when any item is
+// invalid, plus `skipped` (how many items did not validate — an import
+// result only; nothing is persisted for skipped items) and `droppedFields`
+// (unknown field names that are not mapped to columns; their values are
+// preserved verbatim in the row's raw_json, never silently lost).
 // Normalisation stamps importedAt (unless the JSON carries one), derives
 // provenance from source (manual -> user-entered, json -> user-imported) and
 // defaults sourceId from the offer identity. Unknown stores, non-integer
 // prices, missing/invalid dates and unknown provenance are rejected — an
 // unknown provenance is never laundered into an approved one here.
 //
-// mergeOffers() is idempotent on (store, itemKey, validFrom, validTo): an
-// incoming offer with the same identity replaces the existing one field-wise
-// (that is how a corrected price lands, while a null incoming price keeps the
-// existing price and importedAt is preserved on re-import), and different
-// items or validity periods are never mixed together.
+// Storage is the offers table (db/migrations/0002-offers.sql) — offers are
+// household rows applying by validity dates, not a JSON blob in a week row.
+// The blob-era machinery (serialisation, collecting across weeks, merging,
+// tombstones, legacy write forms) is gone; identity conflicts are the
+// offers_identity_unique index handled in lib/db/scope.ts.
 //
-// Storage: offers live inside the existing weeks.offers JSON column as a map
-// store -> { live, day, count, items } (the column's original shape, extended
-// with the item list). parseStoredOffers() also reads a bare array and an
-// { offers: [...] } object, validates item by item, and returns the valid
-// offers plus how many items were skipped — one bad stored item never drops
-// the rest, and legacy/corrupt values yield no offers.
-// Round 7: a MIXED column (legacy { offers: [...] } AND store buckets) is
-// read in both forms and deduped on identity before the legacy key is
-// dropped on write; unknown fields on valid items (note, flyerDay, …) are
-// preserved by merging known fields into the original stored object at
-// write time; and store keys are built on a null-prototype object so a
-// data-driven "__proto__"/"constructor"/"toString" bucket is a real key,
-// never prototype pollution.
+// parseStoredOffers() is kept for the one-time backfill in
+// lib/db/offers-backfill.ts (and the browser-state import, which reads the
+// same snapshot shapes). It reads the old weeks.offers shapes (store
+// buckets, a bare array, { offers: [...] }) item by item, validates each,
+// and returns the valid offers (Offer-shaped, unknown fields preserved on
+// the object), the bucket `removedIdentities` tombstones, and every
+// non-validating item as an InvalidStoredItem: one that fails only on its
+// price is preserved as a NULL-price row (newOffer shape, original raw JSON
+// kept), one that cannot be used at all is counted in `skipped` so the
+// caller can log it with its identity instead of losing it silently.
 
+import type { NewOffer, OfferRecord } from '../db/schema';
 import {
   isOfferStore,
   isValidPriceOre,
-  isoWeekAndYear,
   offerIdentity,
   type Offer,
   type OfferProvenance,
@@ -40,19 +42,31 @@ import {
   type OfferStore,
 } from './model';
 
-export type ValidateImportResult =
-  | { ok: true; offers: Offer[] }
-  | { ok: false; errors: string[] };
-
 export interface ValidateImportOptions {
   /** Reference time used when an offer carries no importedAt. */
   now?: Date | string;
 }
 
+/* A successful validation carries every normalised offer. A failed one
+   carries the concrete per-field errors and the offers that did validate
+   (callers must not persist anything on failure); `skipped` counts the
+   items that did not validate (or 1 for a wholly unreadable input), and
+   `droppedFields` lists unknown field names seen on the items. */
+export type ValidateImportResult =
+  | { ok: true; offers: NewOffer[]; skipped: number; droppedFields: string[] }
+  | {
+      ok: false;
+      errors: string[];
+      offers: NewOffer[];
+      skipped: number;
+      droppedFields: string[];
+    };
+
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-/* The fixed Offer fields (#25 round 7 fund 4): anything else on a stored or
-   imported item is an unknown field that must be preserved, not dropped. */
+/* The fixed Offer fields (#25): anything else on an imported or stored item
+   is an unknown field. Unknown fields are never mapped to columns, but
+   their values survive in raw_json. */
 const KNOWN_OFFER_KEYS = new Set([
   'store',
   'itemKey',
@@ -66,8 +80,25 @@ const KNOWN_OFFER_KEYS = new Set([
   'provenance',
 ]);
 
+/* snake_case spellings of the same fields (the DB row shape), accepted on
+   input as aliases so a NewOffer-shaped JSON object validates too. */
+const SNAKE_OFFER_KEYS = new Set([
+  'item_key',
+  'price_ore',
+  'valid_from',
+  'valid_to',
+  'imported_at',
+  'source_id',
+  'raw_json',
+]);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function pickField(raw: Record<string, unknown>, camel: string, snake?: string): unknown {
+  if (raw[camel] !== undefined) return raw[camel];
+  return snake !== undefined ? raw[snake] : undefined;
 }
 
 function isCalendarDate(value: string): boolean {
@@ -88,681 +119,841 @@ function stampNow(options: ValidateImportOptions): string {
   return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
 }
 
+/* JSON text of the original item, for raw_json. Values JSON cannot
+   represent are dropped by stringify; a wholly unserialisable item
+   (circular, bigint) — or a value stringify cannot represent at all
+   (undefined, a function) — yields null instead of throwing. */
+function rawJsonOf(raw: unknown): string | null {
+  try {
+    return JSON.stringify(raw) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+interface ValidatedItem {
+  offer: Offer;
+  row: NewOffer;
+  dropped: string[];
+}
+
+interface ItemValidation {
+  errors: string[];
+  valid: ValidatedItem | null;
+  dropped: string[];
+}
+
+/* Validate and normalise one raw item. Error paths use the camelCase field
+   names of the import format (offers[i].priceOre), as before. */
+function validateItem(
+  raw: unknown,
+  path: string,
+  importedAtFallback: string,
+): ItemValidation {
+  if (!isRecord(raw)) {
+    return { errors: [`${path}: skal være et objekt`], valid: null, dropped: [] };
+  }
+
+  const dropped = Object.keys(raw).filter(
+    (key) => !KNOWN_OFFER_KEYS.has(key) && !SNAKE_OFFER_KEYS.has(key),
+  );
+
+  const errors: string[] = [];
+  const fail = (field: string, message: string): void => {
+    errors.push(`${path}.${field}: ${message}`);
+  };
+
+  let store: OfferStore | undefined;
+  const storeValue = pickField(raw, 'store');
+  const storeText = typeof storeValue === 'string' ? storeValue.trim() : '';
+  if (!storeText) {
+    fail('store', 'mangler butik');
+  } else if (storeText.includes('|') || !isOfferStore(storeText)) {
+    fail('store', `ukendt butik "${storeText}" (brug lidl, rema eller netto)`);
+  } else {
+    store = storeText;
+  }
+
+  let itemKey: string | undefined;
+  const itemKeyValue = pickField(raw, 'itemKey', 'item_key');
+  if (typeof itemKeyValue !== 'string' || !itemKeyValue.trim()) {
+    fail('itemKey', 'skal være tekst (vare-id, fx "kylling")');
+  } else {
+    itemKey = itemKeyValue.trim();
+  }
+
+  let label: string | undefined;
+  const labelValue = pickField(raw, 'label');
+  /* Whether the post actually carried a label (#25 round 4, fund 4): a
+     missing label defaults to the item key only when a row is inserted;
+     on the validated Offer/NewOffer it stays undefined so the merge in
+     lib/db/scope.ts keeps an existing label instead of degrading it. */
+  const labelCarried = labelValue !== undefined;
+  if (labelValue === undefined) {
+    label = itemKey;
+  } else if (typeof labelValue !== 'string' || !labelValue.trim()) {
+    fail('label', 'skal være tekst');
+  } else {
+    label = labelValue.trim();
+  }
+
+  let priceOre: number | null = null;
+  const priceValue = pickField(raw, 'priceOre', 'price_ore');
+  if (priceValue !== undefined && priceValue !== null) {
+    if (isValidPriceOre(priceValue)) {
+      priceOre = priceValue;
+    } else {
+      fail('priceOre', 'skal være heltal i øre');
+    }
+  }
+
+  const readDate = (field: 'validFrom' | 'validTo', snake: string): string | undefined => {
+    const value = pickField(raw, field, snake);
+    if (value === undefined) {
+      fail(field, 'mangler — brug datoen åååå-mm-dd');
+      return undefined;
+    }
+    if (typeof value !== 'string' || !isCalendarDate(value)) {
+      fail(field, 'skal være en dato (åååå-mm-dd)');
+      return undefined;
+    }
+    return value;
+  };
+  const validFrom = readDate('validFrom', 'valid_from');
+  const validTo = readDate('validTo', 'valid_to');
+
+  if (validFrom !== undefined && validTo !== undefined && validTo < validFrom) {
+    fail('validTo', 'skal være samme dag eller efter validFrom');
+  }
+
+  let importedAt = importedAtFallback;
+  const importedAtValue = pickField(raw, 'importedAt', 'imported_at');
+  if (importedAtValue !== undefined) {
+    const parsed =
+      typeof importedAtValue === 'string' ? new Date(importedAtValue) : new Date(NaN);
+    if (typeof importedAtValue !== 'string' || Number.isNaN(parsed.getTime())) {
+      fail('importedAt', 'skal være et tidspunkt (ISO-tekst), fx 2026-12-13T10:00:00.000Z');
+    } else {
+      importedAt = parsed.toISOString();
+    }
+  }
+
+  let source: OfferSource | undefined;
+  const sourceValue = pickField(raw, 'source');
+  if (sourceValue === undefined) {
+    source = 'json';
+  } else if (sourceValue === 'manual' || sourceValue === 'json') {
+    source = sourceValue;
+  } else {
+    fail('source', 'ukendt kilde — brug "manual" eller "json"');
+  }
+
+  const derivedProvenance: OfferProvenance | undefined =
+    source === 'manual' ? 'user-entered' : source === 'json' ? 'user-imported' : undefined;
+  let provenance: OfferProvenance | undefined;
+  const provenanceValue = pickField(raw, 'provenance');
+  if (provenanceValue === undefined) {
+    provenance = derivedProvenance;
+  } else if (provenanceValue !== 'user-entered' && provenanceValue !== 'user-imported') {
+    fail(
+      'provenance',
+      'ukendt proveniens — kun brugerens egne indtastninger og importer accepteres',
+    );
+  } else if (derivedProvenance !== undefined && provenanceValue !== derivedProvenance) {
+    fail(
+      'provenance',
+      'passer ikke til source — "manual" hører til "user-entered", "json" til "user-imported"',
+    );
+  } else {
+    provenance = provenanceValue;
+  }
+
+  let sourceId: string | undefined;
+  const sourceIdValue = pickField(raw, 'sourceId', 'source_id');
+  if (sourceIdValue === undefined) {
+    sourceId =
+      store !== undefined && itemKey !== undefined && validFrom !== undefined && validTo !== undefined
+        ? `${store}:${itemKey}:${validFrom}:${validTo}`
+        : path;
+  } else if (typeof sourceIdValue !== 'string' || !sourceIdValue.trim()) {
+    fail('sourceId', 'skal være tekst');
+  } else {
+    sourceId = sourceIdValue.trim();
+  }
+
+  if (
+    errors.length > 0 ||
+    store === undefined ||
+    itemKey === undefined ||
+    label === undefined ||
+    validFrom === undefined ||
+    validTo === undefined ||
+    source === undefined ||
+    provenance === undefined ||
+    sourceId === undefined
+  ) {
+    return { errors, valid: null, dropped };
+  }
+
+  const carriedLabel = labelCarried ? label : undefined;
+
+  /* The Offer keeps unknown fields (spread from the original object, which
+     defines properties so even a "__proto__" key stays a plain key); the
+     NewOffer row maps the known fields to snake_case columns and preserves
+     the original item verbatim in raw_json. The row also carries the
+     camelCase aliases at runtime so Offer-shaped callers keep working. */
+  const offer = {
+    ...raw,
+    store,
+    itemKey,
+    label: carriedLabel,
+    priceOre,
+    validFrom,
+    validTo,
+    importedAt,
+    source,
+    sourceId,
+    provenance,
+  } as unknown as Offer;
+
+  const row = {
+    store,
+    item_key: itemKey,
+    label: carriedLabel,
+    price_ore: priceOre,
+    valid_from: validFrom,
+    valid_to: validTo,
+    imported_at: importedAt,
+    source,
+    source_id: sourceId,
+    provenance,
+    raw_json: rawJsonOf(raw),
+    // camelCase runtime aliases (see above).
+    itemKey,
+    priceOre,
+    validFrom,
+    validTo,
+    importedAt,
+    sourceId,
+  } as unknown as NewOffer;
+
+  return { errors, valid: { offer, row, dropped }, dropped };
+}
+
 export function validateImport(
   input: unknown,
   options: ValidateImportOptions = {},
 ): ValidateImportResult {
+  const failure = (errors: string[], skipped: number): ValidateImportResult => ({
+    ok: false,
+    errors,
+    offers: [],
+    skipped,
+    droppedFields: [],
+  });
+
   let data: unknown = input;
   if (typeof input === 'string') {
     if (!input.trim()) {
-      return { ok: false, errors: ['offers: indsæt JSON med tilbud først'] };
+      return failure(['offers: indsæt JSON med tilbud først'], 0);
     }
     try {
       data = JSON.parse(input) as unknown;
     } catch {
-      return { ok: false, errors: ['$: ugyldig JSON — teksten kunne ikke læses som JSON'] };
+      return failure(['$: ugyldig JSON — teksten kunne ikke læses som JSON'], 1);
     }
   }
 
   let list: unknown[];
   if (Array.isArray(data)) list = data;
   else if (isRecord(data) && Array.isArray(data.offers)) list = data.offers;
-  else return { ok: false, errors: ['offers: skal være et array af tilbud (JSON)'] };
+  else {
+    return failure(['offers: skal være et array af tilbud (JSON)'], 1);
+  }
 
-  /* An empty import is rejected outright (#25 round 5): a `[]` import must
-     not be acknowledged as saved, and must write nothing (no current-week
-     row is created for it). */
+  /* An empty import is rejected outright: a `[]` import must not be
+     acknowledged as saved, and must write nothing. */
   if (list.length === 0) {
-    return {
-      ok: false,
-      errors: ['offers: tom import — indsæt mindst ét tilbud (arrayet er tomt)'],
-    };
+    return failure(['offers: tom import — indsæt mindst ét tilbud (arrayet er tomt)'], 0);
   }
 
   const errors: string[] = [];
-  const offers: Offer[] = [];
+  const offers: NewOffer[] = [];
+  const droppedFields = new Set<string>();
+  let skipped = 0;
   const importedAtFallback = stampNow(options);
 
   list.forEach((raw, index) => {
-    const path = `offers[${index}]`;
-    if (!isRecord(raw)) {
-      errors.push(`${path}: skal være et objekt`);
-      return;
-    }
-
-    let ok = true;
-    const fail = (field: string, message: string): void => {
-      errors.push(`${path}.${field}: ${message}`);
-      ok = false;
-    };
-
-    let store: OfferStore | undefined;
-    const storeText = typeof raw.store === 'string' ? raw.store.trim() : '';
-    if (!storeText) {
-      fail('store', 'mangler butik');
-    } else if (!isOfferStore(storeText)) {
-      fail('store', `ukendt butik "${storeText}" (brug lidl, rema eller netto)`);
+    const result = validateItem(raw, `offers[${index}]`, importedAtFallback);
+    for (const field of result.dropped) droppedFields.add(field);
+    if (result.valid) {
+      offers.push(result.valid.row);
     } else {
-      store = storeText;
-    }
-
-    let itemKey: string | undefined;
-    if (typeof raw.itemKey !== 'string' || !raw.itemKey.trim()) {
-      fail('itemKey', 'skal være tekst (vare-id, fx "kylling")');
-    } else {
-      itemKey = raw.itemKey.trim();
-    }
-
-    let label: string | undefined;
-    if (raw.label === undefined) {
-      label = itemKey;
-    } else if (typeof raw.label !== 'string' || !raw.label.trim()) {
-      fail('label', 'skal være tekst');
-    } else {
-      label = raw.label.trim();
-    }
-
-    let priceOre: number | null = null;
-    if (raw.priceOre !== undefined && raw.priceOre !== null) {
-      if (isValidPriceOre(raw.priceOre)) {
-        priceOre = raw.priceOre;
-      } else {
-        fail('priceOre', 'skal være heltal i øre');
-      }
-    }
-
-    const readDate = (field: 'validFrom' | 'validTo'): string | undefined => {
-      const value = raw[field];
-      if (value === undefined) {
-        fail(field, 'mangler — brug datoen åååå-mm-dd');
-        return undefined;
-      }
-      if (typeof value !== 'string' || !isCalendarDate(value)) {
-        fail(field, 'skal være en dato (åååå-mm-dd)');
-        return undefined;
-      }
-      return value;
-    };
-    const validFrom = readDate('validFrom');
-    const validTo = readDate('validTo');
-
-    if (validFrom !== undefined && validTo !== undefined && validTo < validFrom) {
-      fail('validTo', 'skal være samme dag eller efter validFrom');
-    }
-
-    let importedAt = importedAtFallback;
-    if (raw.importedAt !== undefined) {
-      const parsed =
-        typeof raw.importedAt === 'string' ? new Date(raw.importedAt) : new Date(NaN);
-      if (typeof raw.importedAt !== 'string' || Number.isNaN(parsed.getTime())) {
-        fail('importedAt', 'skal være et tidspunkt (ISO-tekst), fx 2026-12-13T10:00:00.000Z');
-      } else {
-        importedAt = parsed.toISOString();
-      }
-    }
-
-    let source: OfferSource | undefined;
-    if (raw.source === undefined) {
-      source = 'json';
-    } else if (raw.source === 'manual' || raw.source === 'json') {
-      source = raw.source;
-    } else {
-      fail('source', 'ukendt kilde — brug "manual" eller "json"');
-    }
-
-    const derivedProvenance: OfferProvenance | undefined =
-      source === 'manual' ? 'user-entered' : source === 'json' ? 'user-imported' : undefined;
-    let provenance: OfferProvenance | undefined;
-    if (raw.provenance === undefined) {
-      provenance = derivedProvenance;
-    } else if (raw.provenance !== 'user-entered' && raw.provenance !== 'user-imported') {
-      fail(
-        'provenance',
-        'ukendt proveniens — kun brugerens egne indtastninger og importer accepteres',
-      );
-    } else if (derivedProvenance !== undefined && raw.provenance !== derivedProvenance) {
-      fail(
-        'provenance',
-        'passer ikke til source — "manual" hører til "user-entered", "json" til "user-imported"',
-      );
-    } else {
-      provenance = raw.provenance;
-    }
-
-    let sourceId: string | undefined;
-    if (raw.sourceId === undefined) {
-      sourceId =
-        store !== undefined && itemKey !== undefined && validFrom !== undefined && validTo !== undefined
-          ? `${store}:${itemKey}:${validFrom}:${validTo}`
-          : path;
-    } else if (typeof raw.sourceId !== 'string' || !raw.sourceId.trim()) {
-      fail('sourceId', 'skal være tekst');
-    } else {
-      sourceId = raw.sourceId.trim();
-    }
-
-    if (
-      ok &&
-      store !== undefined &&
-      itemKey !== undefined &&
-      label !== undefined &&
-      validFrom !== undefined &&
-      validTo !== undefined &&
-      source !== undefined &&
-      provenance !== undefined &&
-      sourceId !== undefined
-    ) {
-      /* #25 round 7 fund 4: start from the original object so unknown
-         fields (note, flyerDay, …) survive normalisation, then overlay
-         the known fields with their normalised values. Spread defines
-         properties (CreateDataProperty), so even an own "__proto__" key
-         in the source stays a plain key. */
-      offers.push({
-        ...raw,
-        store,
-        itemKey,
-        label,
-        priceOre,
-        validFrom,
-        validTo,
-        importedAt,
-        source,
-        sourceId,
-        provenance,
-      } as unknown as Offer);
+      skipped += 1;
+      errors.push(...result.errors);
     }
   });
 
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, offers };
+  const dropped = [...droppedFields].sort();
+  return errors.length > 0
+    ? { ok: false, errors, offers, skipped, droppedFields: dropped }
+    : { ok: true, offers, skipped: 0, droppedFields: dropped };
 }
 
-/* Merge incoming into existing by offer identity. Inputs are never mutated.
-   The merge is field-wise on the fields an import must not clobber:
-   an incoming offer with a null/missing priceOre keeps the existing price
-   (a priceless re-import never erases a manually entered price),
-   importedAt is preserved on re-import of the same identity — only a new
-   identity gets its freshly stamped importedAt — and a manually entered
-   existing offer (provenance "user-entered") keeps its source/provenance
-   (#25 round 5): an import may add/correct other fields, but it must not
-   re-stamp a manual entry as imported. Every other field follows the
-   incoming offer, so a corrected price/label still lands, and applying
-   the same incoming list twice changes nothing. */
-export function mergeOffers(existing: readonly Offer[], incoming: readonly Offer[]): Offer[] {
-  const byIdentity = new Map<string, Offer>();
-  for (const offer of existing) {
-    byIdentity.set(offerIdentity(offer), offer);
-  }
-  for (const offer of incoming) {
-    const identity = offerIdentity(offer);
-    const previous = byIdentity.get(identity);
-    if (!previous) {
-      byIdentity.set(identity, offer);
-      continue;
-    }
-    /* Previous first, incoming second (#25 round 7 fund 4): unknown fields
-       already stored on the previous post (note, flyerDay, …) survive a
-       re-import that does not carry them, while fields the incoming post
-       does carry still win. The preserved manual price/importedAt/
-       provenance rules below then overlay the known fields. */
-    byIdentity.set(identity, {
-      ...previous,
-      ...offer,
-      priceOre: offer.priceOre ?? previous.priceOre,
-      importedAt: previous.importedAt,
-      ...(previous.provenance === 'user-entered'
-        ? { source: previous.source, provenance: previous.provenance }
-        : {}),
-    });
-  }
-  return [...byIdentity.values()];
+export interface InvalidStoredItem {
+  /** The stored item as parsed (whatever shape it had). */
+  raw: unknown;
+  /** JSON text of the original item, for raw_json / logging. */
+  rawJson: string | null;
+  /** Concrete validation errors (Danish, with field paths). */
+  errors: string[];
+  /** Best-effort identity `store|itemKey|validFrom|validTo`, or a placeholder. */
+  identity: string;
+  /**
+   * A usable NULL-price row when the item failed only on its price (the
+   * backfill preserves such posts instead of dropping them); null when the
+   * item cannot be used at all (counted in `skipped`).
+   */
+  preservedRow: NewOffer | null;
+}
+
+export interface InvalidTombstone {
+  /** The raw tombstone entry exactly as it arrived (string, number, object, …). */
+  raw: unknown;
+  /** JSON text of the raw entry, for logging. */
+  rawJson: string | null;
+  /** Best-effort label for logging: the string itself, else its JSON text. */
+  identity: string;
+  /** Why validateTombstone rejected it. */
+  errors: string[];
 }
 
 export interface ParseStoredOffersResult {
   offers: Offer[];
-  /** How many stored items were invalid and skipped (item-by-item read). */
+  /** Non-validating items preserved as NULL-price rows (deduped by identity, last wins). */
+  preservedInvalid: NewOffer[];
+  /** Every non-validating item in encounter order, with errors and identity. */
+  invalidItems: InvalidStoredItem[];
+  /** Valid tombstone identities (`removedIdentities` of the store buckets), normalised, in encounter order. */
+  removedIdentities: string[];
+  /**
+   * Every malformed tombstone in encounter order (#25 round 5, fund 3):
+   * non-string, empty and identity-less entries are surfaced here with
+   * their raw value instead of being filtered away silently.
+   */
+  invalidTombstones: InvalidTombstone[];
+  /**
+   * How many items could not be preserved at all (unusable invalid items,
+   * malformed tombstones, plus one per wholly unreadable value). Items
+   * preserved as NULL-price rows are NOT skipped — they survive as rows,
+   * see `preservedInvalid`.
+   */
   skipped: number;
 }
 
-/* Read offers out of a weeks.offers JSON value. Accepts the stored map
-   shape (store -> { items }), a bare array, or { offers: [...] }; anything
+/* Best-effort identity of a raw stored item for logging: the real
+   `store|itemKey|validFrom|validTo` when its fields are strings (missing
+   parts shown as `?`), else the caller's placeholder (e.g. `offers[2]`). */
+function identityOfRaw(raw: unknown, fallback: string): string {
+  if (!isRecord(raw)) return fallback;
+  const part = (...keys: string[]): string => {
+    for (const key of keys) {
+      const value = raw[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return '?';
+  };
+  const identity = [
+    part('store'),
+    part('itemKey', 'item_key'),
+    part('validFrom', 'valid_from'),
+    part('validTo', 'valid_to'),
+  ].join('|');
+  return identity === '?|?|?|?' ? fallback : identity;
+}
+
+export interface ParsedOfferIdentity {
+  store: OfferStore;
+  itemKey: string;
+  validFrom: string;
+  validTo: string;
+}
+
+/* The one tombstone validation (#25 round 5, fund 3), shared by the
+   backfill and the browser-state import so the two paths cannot diverge:
+   every raw entry — string identity, identity-shaped object, or anything
+   else — goes through here, and malformed entries are returned for the
+   caller to count and log with their raw value instead of being filtered
+   away before validation ever sees them. */
+export type ValidateTombstoneResult =
+  | { ok: true; identity: ParsedOfferIdentity }
+  | { ok: false; errors: string[] };
+
+function validateIdentityParts(
+  store: unknown,
+  itemKey: unknown,
+  validFrom: unknown,
+  validTo: unknown,
+): ValidateTombstoneResult {
+  const fail = (message: string): ValidateTombstoneResult => ({
+    ok: false,
+    errors: [`tombstone: ${message}`],
+  });
+  const storeText = typeof store === 'string' ? store.trim() : '';
+  /* The itemKey is trimmed at the ends in both forms (#25 round 8), exactly
+     as a post's itemKey field is normalised in validateItem: a post
+     `" x "` is stored as `x`, so tombstone `lidl| x |…` must trim to `x`
+     too. Trimming the joined string only touches the ends — spaces around
+     an internal `|` survive, so `x | y` stays a different identity from
+     `x|y`. Whitespace-only is still rejected below. */
+  const itemKeyText = typeof itemKey === 'string' ? itemKey.trim() : '';
+  const from = typeof validFrom === 'string' ? validFrom.trim() : '';
+  const to = typeof validTo === 'string' ? validTo.trim() : '';
+  if (!storeText || !itemKeyText.trim() || !from || !to) {
+    return fail('identiteten er ufuldstændig (store, itemKey, validFrom og validTo kræves)');
+  }
+  /* `|` in store is rejected (#25 round 5, fund 4): parsing an identity
+     from the ends reserves the first segment for the store, and a post's
+     store field must be a known store, which never contains `|`. */
+  if (storeText.includes('|') || !isOfferStore(storeText)) {
+    return fail(`ukendt butik "${storeText}" (brug lidl, rema eller netto)`);
+  }
+  if (!isCalendarDate(from) || !isCalendarDate(to)) {
+    return fail('validFrom/validTo skal være rigtige kalendardage (åååå-mm-dd)');
+  }
+  if (to < from) {
+    return fail('validTo skal være samme dag eller efter validFrom');
+  }
+  return {
+    ok: true,
+    identity: { store: storeText, itemKey: itemKeyText, validFrom: from, validTo: to },
+  };
+}
+
+/* Parse and fully validate one raw tombstone (#25 round 5, funds 3+4).
+   String form: parsed from the ends — store is the first `|`-segment,
+   validFrom/validTo are the last two, and the itemKey is everything in
+   between joined with `|` and trimmed at the ends (round 8, like a
+   post's itemKey), so an itemKey that itself contains `|` (a valid post
+   per validateItem) can be tombstoned while its internal spaces survive
+   — `x | y` stays `x | y` instead of collapsing onto the different post
+   `x|y`. Object form (a `deleted: true` post or an identity-shaped
+   entry): the four identity fields are read directly. Anything else —
+   non-strings, empty strings, identity-less objects — is malformed. This
+   one function is the normalisation both paths share
+   (removedIdentitiesInParsed here and the revalidation in the backfill /
+   browser-state import), so a precise identity cannot degrade on either
+   path. */
+export function validateTombstone(raw: unknown): ValidateTombstoneResult {
+  if (typeof raw === 'string') {
+    const parts = raw.trim().split('|');
+    if (parts.length < 4) {
+      return { ok: false, errors: ['tombstone: identiteten har for få dele (store|itemKey|validFrom|validTo)'] };
+    }
+    return validateIdentityParts(
+      parts[0],
+      parts.slice(1, -2).join('|').trim(),
+      parts[parts.length - 2],
+      parts[parts.length - 1],
+    );
+  }
+  if (isRecord(raw)) {
+    return validateIdentityParts(
+      raw.store,
+      pickField(raw, 'itemKey', 'item_key'),
+      pickField(raw, 'validFrom', 'valid_from'),
+      pickField(raw, 'validTo', 'valid_to'),
+    );
+  }
+  return { ok: false, errors: ['tombstone: skal være en identitetstekst eller et objekt med identitet'] };
+}
+
+/* Parse and fully validate a tombstone identity string (#25 round 4,
+   fund 3; round 5, fund 4: parsed from the ends via validateTombstone).
+   Returns null for a malformed identity, which callers count and log as
+   skipped instead of silently applying it as a no-op delete. */
+export function parseOfferIdentityString(identity: string): ParsedOfferIdentity | null {
+  const result = validateTombstone(identity);
+  return result.ok ? result.identity : null;
+}
+
+/* Normalised identity text of a validated tombstone. */
+function identityText(identity: ParsedOfferIdentity): string {
+  return [identity.store, identity.itemKey, identity.validFrom, identity.validTo].join('|');
+}
+
+/* Best-effort label of a malformed tombstone for logging. */
+function invalidTombstoneOf(raw: unknown, errors: string[]): InvalidTombstone {
+  const rawJson = rawJsonOf(raw);
+  return {
+    raw,
+    rawJson,
+    identity: typeof raw === 'string' ? raw : (rawJson ?? String(raw)),
+    errors,
+  };
+}
+
+/* Tombstones of the old read model (#25 round 6): a store bucket may carry a
+   `removedIdentities` list naming offer identities deleted from that week
+   (`store|itemKey|validFrom|validTo`). A top-level list is accepted too.
+   Every entry goes through validateTombstone: valid ones are normalised
+   and deduped (first position kept); malformed ones are returned in
+   `invalid` with their raw value so callers count and log them
+   (#25 round 5, fund 3) instead of filtering them away here. */
+function removedIdentitiesInParsed(parsed: unknown): { valid: string[]; invalid: InvalidTombstone[] } {
+  const valid: string[] = [];
+  const invalid: InvalidTombstone[] = [];
+  if (!isRecord(parsed)) return { valid, invalid };
+  const seen = new Set<string>();
+  const addEntry = (raw: unknown): void => {
+    const result = validateTombstone(raw);
+    if (!result.ok) {
+      invalid.push(invalidTombstoneOf(raw, result.errors));
+      return;
+    }
+    const text = identityText(result.identity);
+    if (!seen.has(text)) {
+      seen.add(text);
+      valid.push(text);
+    }
+  };
+  const addList = (value: unknown): void => {
+    if (!Array.isArray(value)) {
+      addEntry(value);
+      return;
+    }
+    for (const entry of value) addEntry(entry);
+  };
+  const tombstoneKeys = ['removedIdentities', 'deletedIdentities', 'tombstones'];
+  for (const source of [parsed, ...Object.values(parsed)]) {
+    if (!isRecord(source)) continue;
+    for (const key of tombstoneKeys) {
+      if (Object.hasOwn(source, key)) addList(source[key]);
+    }
+  }
+  return { valid, invalid };
+}
+
+/* Salvage a non-validating item as a NULL-price row: it is usable exactly
+   when it validates with the price removed (the price was its only problem
+   — zero, negative, fractional or over-ceiling prices survive this way).
+   The row's raw_json is the ORIGINAL item JSON, bad price included. */
+function preservedRowFor(
+  raw: Record<string, unknown>,
+  path: string,
+  importedAtFallback: string,
+): NewOffer | null {
+  const stripped = { ...raw, priceOre: null, price_ore: null };
+  const result = validateItem(stripped, path, importedAtFallback);
+  if (!result.valid) return null;
+  return {
+    ...result.valid.row,
+    raw_json: rawJsonOf(raw),
+  };
+}
+
+/* Read offers out of a weeks.offers JSON value — backfill and browser-state
+   import. Accepts the stored map shape (store -> { items }), a bare array,
+   or { offers: [...] } (a mixed column holds both legacy array and buckets;
+   both are read and deduped on identity, bucket posts winning). Anything
    else (legacy flyer map without items, corrupt JSON) yields no offers.
-   Each item is validated on its own: invalid items (bad price — zero,
-   negative, fractional or above MAX_PRICE_ORE — unknown store, bad dates…)
-   are skipped and counted, never dropping the valid rest of the list. */
+   Each item is validated on its own, never dropping the valid rest:
+   invalid items are returned in `invalidItems` with their errors and
+   best-effort identity — an item that fails only on its price is preserved
+   as a NULL-price row (`preservedInvalid`), one that cannot be used at all
+   is the only kind counted in `skipped`. Unknown fields on valid items are
+   preserved on the returned Offer objects via the validation spread.
+   Tombstones (`removedIdentities`) ride out on every shape and are
+   returned separately so the caller can apply them in week order before
+   the week's own items. */
 export function parseStoredOffers(
   raw: string | null | undefined,
+  options: ValidateImportOptions = {},
 ): ParseStoredOffersResult {
-  if (!raw || !raw.trim()) return { offers: [], skipped: 0 };
+  const empty: ParseStoredOffersResult = {
+    offers: [],
+    preservedInvalid: [],
+    invalidItems: [],
+    removedIdentities: [],
+    invalidTombstones: [],
+    skipped: 0,
+  };
+  if (!raw || !raw.trim()) return empty;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    /* #25 round 6 fund 3: a wholly unreadable column counts as one skipped
-       value instead of silently vanishing — the write path preserves the
-       raw text (see invalidStoredItems) so it is never destroyed. */
-    return { offers: [], skipped: 1 };
+    /* A wholly unreadable column is one unusable value (raw text kept). */
+    return {
+      ...empty,
+      invalidItems: [
+        {
+          raw,
+          rawJson: raw,
+          errors: ['$: ugyldig JSON — teksten kunne ikke læses som JSON'],
+          identity: 'unknown',
+          preservedRow: null,
+        },
+      ],
+      skipped: 1,
+    };
   }
   let list: unknown[] = [];
-  let unreadable = false;
+  const invalidItems: InvalidStoredItem[] = [];
   if (Array.isArray(parsed)) {
     list = parsed;
   } else if (isRecord(parsed)) {
-    /* #25 round 7 fund 1: a MIXED column holds BOTH a legacy top-level
-       `offers` array and store buckets. Read both forms and merge them
-       (deduped below) — reading only the legacy array would silently
-       drop every bucket post at the first write. Legacy items come
-       first so a bucket post with the same identity wins the dedupe:
-       the bucket structure is the newer form. */
     const legacyItems = Array.isArray(parsed.offers) ? parsed.offers : [];
     const bucketItems = Object.values(parsed).flatMap((value) =>
       isRecord(value) && Array.isArray(value.items) ? value.items : [],
     );
     list = [...legacyItems, ...bucketItems];
-    /* A top-level `offers` that is present but not an array is one
-       unreadable value on top of whatever the buckets hold. */
     if (Object.hasOwn(parsed, 'offers') && !Array.isArray(parsed.offers)) {
-      unreadable = true;
+      /* Present but not a list: one unusable value on top of the buckets. */
+      invalidItems.push({
+        raw: parsed.offers,
+        rawJson: rawJsonOf(parsed.offers),
+        errors: ['offers: skal være et array af tilbud (JSON)'],
+        identity: 'offers',
+        preservedRow: null,
+      });
     }
   } else {
-    unreadable = true;
-  }
-  const byIdentity = new Map<string, Offer>();
-  let skipped = 0;
-  for (const item of list) {
-    const result = validateImport([item]);
-    if (result.ok) {
-      const offer = result.offers[0];
-      byIdentity.set(offerIdentity(offer), offer);
-    } else {
-      skipped += 1;
-    }
-  }
-  return { offers: [...byIdentity.values()], skipped: skipped + (unreadable ? 1 : 0) };
-}
-
-export interface CollectStoredOffersResult {
-  offers: Offer[];
-  /** Total invalid items skipped across all raws. */
-  skipped: number;
-}
-
-/* Removal tombstones (#25 round 6 fund 2): a store bucket may carry a
-   `removedIdentities` list naming offer identities deleted from that week.
-   The read model applies a raw's tombstones before its own items, so a
-   deletion in a later week keeps hiding identical posts in earlier weeks
-   even though those older rows stay byte-identical. Only the stored-map
-   shape can carry tombstones — a bare array carries none. #25 round 7
-   fund 1: a MIXED column (legacy offers array plus buckets) still reads
-   its bucket tombstones — the legacy array must not mask them. */
-function removedIdentitiesInRaw(raw: string | null | undefined): string[] {
-  if (!raw || !raw.trim()) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch {
-    return [];
-  }
-  if (!isRecord(parsed)) return [];
-  const identities: string[] = [];
-  for (const value of Object.values(parsed)) {
-    if (isRecord(value) && Array.isArray(value.removedIdentities)) {
-      for (const identity of value.removedIdentities) {
-        if (typeof identity === 'string') identities.push(identity);
-      }
-    }
-  }
-  return identities;
-}
-
-/* Flatten the offers of several weeks.offers values into one deduplicated
-   list, reporting skipped items. Raws are read in order and the LAST raw
-   holding an identity wins wholesale (#25 round 6 fund 2): the current
-   week's post shadows identical posts in older weeks instead of
-   field-merging with them, so the list shows exactly the post a removal
-   would delete from the current week. A raw's removal tombstones delete
-   earlier weeks' posts with those identities before its own items land. */
-export function collectStoredOffersDetailed(
-  raws: readonly (string | null | undefined)[],
-): CollectStoredOffersResult {
-  const byIdentity = new Map<string, Offer>();
-  let skipped = 0;
-  for (const raw of raws) {
-    const parsed = parseStoredOffers(raw);
-    skipped += parsed.skipped;
-    for (const identity of removedIdentitiesInRaw(raw)) {
-      byIdentity.delete(identity);
-    }
-    for (const offer of parsed.offers) {
-      byIdentity.set(offerIdentity(offer), offer);
-    }
-  }
-  return { offers: [...byIdentity.values()], skipped };
-}
-
-export function collectStoredOffers(raws: readonly (string | null | undefined)[]): Offer[] {
-  return collectStoredOffersDetailed(raws).offers;
-}
-
-export interface StoredWeekOffersInput {
-  year: number;
-  week_number: number;
-  offers?: string | null;
-}
-
-/* The read model the page and the actions share (#25 round 6 fund 2):
-   weeks in ascending (year, week) order, except the current ISO week's
-   raw, which is read LAST so its posts shadow identical posts in older
-   weeks — regardless of where a future week sorts. Historical offers
-   with no current-week counterpart still show, flattened as before. */
-export function collectWeekOffersDetailed(
-  weeks: readonly StoredWeekOffersInput[],
-  now: Date | string = new Date(),
-): CollectStoredOffersResult {
-  const { year, week } = isoWeekAndYear(now);
-  const ordered = [...weeks].sort(
-    (a, b) => a.year - b.year || a.week_number - b.week_number,
-  );
-  const isCurrentWeek = (entry: StoredWeekOffersInput): boolean =>
-    entry.year === year && entry.week_number === week;
-  const raws = [
-    ...ordered.filter((entry) => !isCurrentWeek(entry)),
-    ...ordered.filter(isCurrentWeek),
-  ].map((entry) => entry.offers);
-  return collectStoredOffersDetailed(raws);
-}
-
-export interface SerializeStoredOffersResult {
-  /** The serialised weeks.offers JSON value. */
-  raw: string;
-  /** Stored items that do not validate and were preserved unchanged. */
-  skipped: number;
-}
-
-/* Append to a store bucket list, creating the bucket on first use. */
-function pushToBucket<T>(buckets: Map<string, T[]>, bucket: string, value: T): void {
-  const list = buckets.get(bucket) ?? [];
-  list.push(value);
-  buckets.set(bucket, list);
-}
-
-/* Raw stored items that no longer validate, bucketed by the store they were
-   stored under. Handles every shape parseStoredOffers() reads (stored map,
-   bare array, { offers: [...] }) so the write path can carry them through
-   unchanged instead of deleting data it does not understand (#25 round 5).
-   An item without a usable store string from a bare list is kept under
-   "unknown" so it still round-trips and is still counted as skipped. */
-function invalidStoredItems(
-  existingRaw?: string | null,
-): Map<string, unknown[]> {
-  const byStore = new Map<string, unknown[]>();
-  if (!existingRaw || !existingRaw.trim()) return byStore;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(existingRaw) as unknown;
-  } catch {
-    /* #25 round 6 fund 3: a wholly unreadable column is preserved as one
-       raw item under "unknown" — counted as skipped, never dropped, so a
-       later write cannot silently overwrite corrupt data it never read. */
-    byStore.set('unknown', [existingRaw]);
-    return byStore;
-  }
-  const collect = (bucket: string, items: readonly unknown[]): void => {
-    for (const item of items) {
-      if (!validateImport([item]).ok) pushToBucket(byStore, bucket, item);
-    }
-  };
-  const bucketFor = (item: unknown): string =>
-    isRecord(item) && typeof item.store === 'string' && item.store.trim()
-      ? item.store.trim()
-      : 'unknown';
-  if (Array.isArray(parsed)) {
-    for (const item of parsed) collect(bucketFor(item), [item]);
-  } else if (isRecord(parsed)) {
-    /* #25 round 7 fund 1: read BOTH forms of a mixed column — invalid
-       legacy-array items (bucketed by their own store field) and invalid
-       bucket items (bucketed by their bucket key) — so neither form's
-       preserved/skipped items are lost when the legacy key is dropped. */
-    if (Array.isArray(parsed.offers)) {
-      for (const item of parsed.offers) collect(bucketFor(item), [item]);
-    }
-    for (const [storeKey, value] of Object.entries(parsed)) {
-      if (isRecord(value) && Array.isArray(value.items)) collect(storeKey, value.items);
-    }
-    /* A top-level `offers` that is present but not an array would be
-       deleted by the write path (round 6 fund 1) — preserve the value
-       itself under "unknown" instead of losing it. */
-    if (Object.hasOwn(parsed, 'offers') && !Array.isArray(parsed.offers)) {
-      pushToBucket(byStore, 'unknown', parsed.offers);
-    }
-  } else {
-    /* Valid JSON, but neither a list nor a map (a bare string/number/…):
-       preserve the parsed value as one unreadable item. */
-    byStore.set('unknown', [parsed]);
-  }
-  return byStore;
-}
-
-/* Original stored items by identity, read from every form
-   parseStoredOffers() reads — including BOTH forms of a mixed column
-   (#25 round 7 funds 1 and 4): legacy-array items first, then bucket
-   items, so a bucket original wins a duplicate identity. The write path
-   merges the known (normalised) fields INTO these original objects, so
-   unknown fields they carry (note, flyerDay, …) are preserved instead of
-   being rebuilt away from fixed fields alone. Only items that validate
-   are indexed; invalid ones round-trip raw via invalidStoredItems(). */
-function storedOriginalsByIdentity(
-  existingRaw?: string | null,
-): Map<string, Record<string, unknown>> {
-  const byIdentity = new Map<string, Record<string, unknown>>();
-  if (!existingRaw || !existingRaw.trim()) return byIdentity;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(existingRaw) as unknown;
-  } catch {
-    return byIdentity;
-  }
-  const collect = (items: readonly unknown[]): void => {
-    for (const item of items) {
-      if (!isRecord(item)) continue;
-      const result = validateImport([item]);
-      if (result.ok) byIdentity.set(offerIdentity(result.offers[0]), item);
-    }
-  };
-  if (Array.isArray(parsed)) {
-    collect(parsed);
-  } else if (isRecord(parsed)) {
-    if (Array.isArray(parsed.offers)) collect(parsed.offers);
-    for (const value of Object.values(parsed)) {
-      if (isRecord(value) && Array.isArray(value.items)) collect(value.items);
-    }
-  }
-  return byIdentity;
-}
-
-export interface MergedStoredItemResult {
-  item: Record<string, unknown>;
-  /** Unknown fields that could not be represented in JSON and were dropped. */
-  lost: number;
-}
-
-/* Merge an offer's known fields into its original stored object
-   (#25 round 7 fund 4): the original is the base, the offer's fields
-   overlay it (normalised known values and any unknown fields the offer
-   itself carries win), and `undefined` offer values never erase an
-   original value. An unknown field whose value JSON cannot represent
-   (undefined/function/symbol/bigint) is dropped and counted in `lost`
-   so the caller can report it in `skipped` instead of losing it
-   silently. Object.defineProperty is used for every overlay so a
-   "__proto__" key stays a real, own key (#25 round 7 fund 3). */
-function mergeOfferIntoOriginal(
-  offer: Offer,
-  original: Record<string, unknown> | undefined,
-): MergedStoredItemResult {
-  const merged: Record<string, unknown> = original ? { ...original } : {};
-  let lost = 0;
-  for (const [key, value] of Object.entries(offer)) {
-    if (value === undefined) {
-      if (!KNOWN_OFFER_KEYS.has(key) && !Object.hasOwn(merged, key)) lost += 1;
-      continue;
-    }
-    if (
-      !KNOWN_OFFER_KEYS.has(key) &&
-      (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint')
-    ) {
-      lost += 1;
-      continue;
-    }
-    Object.defineProperty(merged, key, {
-      value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
+    invalidItems.push({
+      raw: parsed,
+      rawJson: rawJsonOf(parsed),
+      errors: ['offers: skal være et array af tilbud (JSON)'],
+      identity: 'unknown',
+      preservedRow: null,
     });
   }
-  return { item: merged, lost };
-}
-
-/* Serialise offers back into the weeks.offers column, preserving unrelated
-   legacy fields of the existing map (e.g. a flyer's day) per store. Stored
-   items that do not validate are written back unchanged (raw JSON, in their
-   original store bucket) and reported as `skipped` — the write path must
-   never silently delete an item it no longer understands (#25 round 5).
-   Valid items that are absent from `offers` (an intentional removal) are
-   still removed. */
-export interface SerializeStoredOffersOptions {
-  /** Offer identities this write removes; kept in the written column as
-      removal tombstones so the read model keeps hiding identical posts
-      in older weeks (#25 round 6 fund 2). */
-  removedIdentities?: readonly string[];
-}
-
-export function serializeStoredOffersDetailed(
-  offers: readonly Offer[],
-  existingRaw?: string | null,
-  options: SerializeStoredOffersOptions = {},
-): SerializeStoredOffersResult {
-  /* #25 round 7 fund 3: base and out are null-prototype objects. A
-     data-driven store key such as "__proto__" must become a REAL key:
-     assigning it on an ordinary object invokes the Object.prototype
-     setter, reconfigures the object's prototype and loses the bucket
-     (the column serialises to `{}`). On a null-prototype object there is
-     no setter in the chain, lookups for missing keys (including
-     "constructor"/"toString"/"__proto__") yield undefined instead of
-     inherited values, and JSON.stringify emits every bucket. */
-  let base: Record<string, unknown> = Object.create(null);
-  if (existingRaw && existingRaw.trim()) {
-    try {
-      const parsed = JSON.parse(existingRaw) as unknown;
-      if (isRecord(parsed)) {
-        base = Object.assign(Object.create(null), parsed);
+  const byIdentity = new Map<string, Offer>();
+  const preservedByIdentity = new Map<string, NewOffer>();
+  const tombstones = removedIdentitiesInParsed(parsed);
+  const removedIdentities = tombstones.valid;
+  const invalidTombstones = tombstones.invalid;
+  const fallback = stampNow(options);
+  list.forEach((item, index) => {
+    const path = `offers[${index}]`;
+    /* An item explicitly marked deleted/removed is a tombstone, not a post:
+       it goes through the same validateTombstone as the removedIdentities
+       lists (#25 round 5, fund 3) — a valid identity joins the
+       removedIdentities (applied before the items), an identity-less one
+       is counted and reported instead of vanishing. */
+    if (isRecord(item) && (item.deleted === true || item.removed === true)) {
+      const result = validateTombstone(item);
+      if (result.ok) {
+        const text = identityText(result.identity);
+        if (!removedIdentities.includes(text)) removedIdentities.push(text);
+      } else {
+        invalidTombstones.push(invalidTombstoneOf(item, result.errors));
       }
-    } catch {
-      // Keep the empty null-prototype base above.
+      return;
     }
-  }
-
-  const byStore = new Map<string, Offer[]>();
-  for (const offer of offers) pushToBucket(byStore, offer.store, offer);
-
-  const invalidByStore = invalidStoredItems(existingRaw);
-  let skipped = [...invalidByStore.values()].reduce((sum, list) => sum + list.length, 0);
-  const originals = storedOriginalsByIdentity(existingRaw);
-
-  const out: Record<string, unknown> = Object.assign(Object.create(null), base);
-  /* #25 round 6 fund 1 + round 7 fund 1: a legacy top-level `offers` key
-     must never shadow the new store buckets. By this point both forms
-     of a mixed column have been read (parseStoredOffers for the valid
-     posts the caller passes in `offers`, invalidStoredItems for the
-     preserved ones below), so the legacy key is now safe to drop: the
-     rewritten column's only source is the bucket structure. */
-  delete out.offers;
-  for (const [storeKey, value] of Object.entries(base)) {
-    if (storeKey === 'offers') continue;
-    if (isRecord(value) && Array.isArray(value.items) && !byStore.has(storeKey)) {
-      const preserved = invalidByStore.get(storeKey) ?? [];
-      out[storeKey] = preserved.length > 0
-        ? { ...value, items: preserved }
-        : { ...value, live: false, count: 0, items: [] };
+    const result = validateItem(item, path, fallback);
+    if (result.valid) {
+      byIdentity.set(offerIdentity(result.valid.offer), result.valid.offer);
+      return;
     }
-  }
-  for (const [store, list] of byStore) {
-    const previous = isRecord(base[store]) ? base[store] : {};
-    const preserved = invalidByStore.get(store) ?? [];
-    /* #25 round 7 fund 4: merge each offer's known fields into its
-       original stored object so unknown fields survive the write;
-       unknown fields that cannot be represented in JSON are reported
-       in `skipped` (added to the invalid-item count above). */
-    const storedItems = list.map((offer) => {
-      const merged = mergeOfferIntoOriginal(offer, originals.get(offerIdentity(offer)));
-      skipped += merged.lost;
-      return merged.item;
+    const preservedRow = isRecord(item) ? preservedRowFor(item, path, fallback) : null;
+    invalidItems.push({
+      raw: item,
+      rawJson: rawJsonOf(item),
+      errors: result.errors,
+      identity: identityOfRaw(item, path),
+      preservedRow,
     });
-    const items: unknown[] = [...storedItems, ...preserved];
-    out[store] = { ...previous, live: true, count: items.length, items };
-  }
-  /* Invalid items whose bucket had no entry in the stored map (bare-array
-     or { offers } shapes, or a store string that is not a known shop):
-     keep them under their bucket so nothing is lost on write. */
-  for (const [store, preserved] of invalidByStore) {
-    /* Object.hasOwn, not `in` (#25 round 6 fund 1): `in` also sees the
-       prototype chain, so a preserved bucket named e.g. "constructor" or
-       "toString" would look present and be dropped. */
-    if (!byStore.has(store) && !Object.hasOwn(out, store)) {
-      const previous = isRecord(base[store]) ? base[store] : {};
-      out[store] = { ...previous, live: false, count: preserved.length, items: preserved };
+    if (preservedRow) {
+      const identity = [
+        preservedRow.store,
+        preservedRow.item_key,
+        preservedRow.valid_from,
+        preservedRow.valid_to,
+      ].join('|');
+      preservedByIdentity.set(identity, preservedRow);
     }
-  }
-
-  /* Removal tombstones (#25 round 6 fund 2): drop tombstones for
-     identities this write (re-)adds, then record this write's removals
-     on their store bucket so the read model keeps those identities
-     hidden even though older weeks still hold their copies. */
-  const present = new Set(offers.map((offer) => offerIdentity(offer)));
-  for (const [storeKey, value] of Object.entries(out)) {
-    if (!isRecord(value) || !Array.isArray(value.removedIdentities)) continue;
-    const kept = value.removedIdentities.filter(
-      (identity): identity is string =>
-        typeof identity === 'string' && !present.has(identity),
-    );
-    if (kept.length > 0) {
-      out[storeKey] = { ...value, removedIdentities: kept };
-    } else {
-      const copy = { ...value };
-      delete copy.removedIdentities;
-      out[storeKey] = copy;
-    }
-  }
-  for (const identity of options.removedIdentities ?? []) {
-    if (present.has(identity)) continue;
-    const store = identity.split('|')[0] ?? 'unknown';
-    const existingBucket = out[store];
-    if (isRecord(existingBucket)) {
-      const previous = Array.isArray(existingBucket.removedIdentities)
-        ? existingBucket.removedIdentities.filter(
-            (entry): entry is string => typeof entry === 'string',
-          )
-        : [];
-      out[store] = {
-        ...existingBucket,
-        removedIdentities: previous.includes(identity) ? previous : [...previous, identity],
-      };
-    } else {
-      out[store] = {
-        ...(existingBucket !== undefined ? { legacy: existingBucket } : {}),
-        live: false,
-        count: 0,
-        items: [],
-        removedIdentities: [identity],
-      };
-    }
-  }
-  return { raw: JSON.stringify(out), skipped };
+  });
+  return {
+    offers: [...byIdentity.values()],
+    preservedInvalid: [...preservedByIdentity.values()],
+    invalidItems,
+    removedIdentities,
+    invalidTombstones,
+    skipped:
+      invalidItems.filter((item) => item.preservedRow === null).length + invalidTombstones.length,
+  };
 }
 
-export function serializeStoredOffers(
-  offers: readonly Offer[],
-  existingRaw?: string | null,
-  options: SerializeStoredOffersOptions = {},
-): string {
-  return serializeStoredOffersDetailed(offers, existingRaw, options).raw;
+/* The non-validating items of a stored weeks.offers value (the backfill's
+   view): every item that did not validate, with errors, identity and —
+   when usable — its preserved NULL-price row. */
+export function invalidStoredItems(
+  raw: string | null | undefined,
+  options: ValidateImportOptions = {},
+): InvalidStoredItem[] {
+  return parseStoredOffers(raw, options).invalidItems;
+}
+
+/* Map a stored offers row to the camelCase Offer the UI layer works with. */
+export function offerFromRecord(record: OfferRecord): Offer {
+  return {
+    store: record.store as OfferStore,
+    itemKey: record.item_key,
+    label: record.label,
+    priceOre: record.price_ore,
+    validFrom: record.valid_from,
+    validTo: record.valid_to,
+    importedAt: record.imported_at,
+    source: record.source as OfferSource,
+    sourceId: record.source_id,
+    provenance: record.provenance as OfferProvenance,
+  };
+}
+
+/* Map a camelCase Offer to a snake_case NewOffer row input. `rawJson`
+   defaults to the JSON of the offer object itself (unknown fields carried
+   on the object are preserved there). `label` is undefined at runtime when
+   the stored post carried none (see validateItem), which the repository
+   merge treats as "keep the existing label" instead of overwriting it with
+   the item key (#25 round 4, fund 4). */
+export function newOfferFromOffer(offer: Offer, rawJson?: string | null): NewOffer {
+  return {
+    store: offer.store,
+    item_key: offer.itemKey,
+    label: offer.label,
+    price_ore: offer.priceOre,
+    valid_from: offer.validFrom,
+    valid_to: offer.validTo,
+    imported_at: offer.importedAt,
+    source: offer.source,
+    source_id: offer.sourceId,
+    provenance: offer.provenance,
+    raw_json: rawJson !== undefined ? rawJson : JSON.stringify(offer),
+  };
+}
+
+/* ───────── Shared snapshot-replay guard (#25 round 5, fund 2) ─────────
+   The one rule BOTH snapshot paths follow — the /import browser-state
+   commit and the one-time offers backfill — so they cannot diverge:
+
+   - A run starts by snapshotting the offer identities that already exist
+     (per household, taken lazily before that household's first write in
+     the run, so no write of the run can leak into the snapshot).
+   - A tombstone may only remove an identity the run itself created
+     earlier in the same replay; a post may only merge into such a row.
+   - Posts and tombstones targeting a pre-existing identity are reported
+     back as 'skipped-pre-existing' and never written — so a snapshot can
+     neither delete nor degrade a row the household already had,
+     user-entered ones included (price, label and provenance all survive
+     because the write simply does not happen).
+   - The one exception is an explicit overwrite (#25 round 7, fund 3):
+     with `{ overwrite: true }` (browser-state import only — the backfill
+     never passes it) the pre-existing check is bypassed for offer posts
+     and tombstones alike, so "replace existing rows" (ImportOptions)
+     actually replaces them instead of skipping every pre-existing offer.
+
+   The guard only needs the offers slice of a household scope, which
+   keeps this module free of any database runtime import (the browser
+   import module is bundled for the client preview too). Direct
+   repository/action upserts (the household's own correction path in
+   /tilbud) are deliberately outside this guard. */
+
+export interface OffersReplayScope {
+  offers: {
+    list(): OfferRecord[];
+    upsert(offer: NewOffer): unknown;
+    removeByIdentity(store: string, itemKey: string, validFrom: string, validTo: string): boolean;
+  };
+}
+
+export type OffersReplayUpsertOutcome = {
+  status: 'inserted' | 'updated' | 'skipped-pre-existing';
+  identity: string;
+};
+
+export type OffersReplayRemoveOutcome = {
+  status: 'removed' | 'absent' | 'skipped-pre-existing';
+  identity: string;
+};
+
+export interface OffersReplayGuard {
+  upsert(householdId: string, offer: NewOffer): OffersReplayUpsertOutcome;
+  removeByIdentity(householdId: string, identity: ParsedOfferIdentity): OffersReplayRemoveOutcome;
+  /** Net-new identities present now that were absent before the run. */
+  netInserted(): number;
+}
+
+export interface OffersReplayGuardOptions {
+  /**
+   * Explicit "replace existing rows" (#25 round 7, fund 3): when true,
+   * posts and tombstones for identities that existed before the run are
+   * written instead of reported as 'skipped-pre-existing'. Default false
+   * keeps the protection of pre-existing (user-entered) rows.
+   */
+  overwrite?: boolean;
+}
+
+export function createOffersReplayGuard(
+  scopeFor: (householdId: string) => OffersReplayScope,
+  options: OffersReplayGuardOptions = {},
+): OffersReplayGuard {
+  const overwrite = options.overwrite === true;
+  const keyOf = (householdId: string, store: string, itemKey: string, from: string, to: string): string =>
+    [householdId, store, itemKey, from, to].join('\u0000');
+  const preExisting = new Set<string>();
+  const current = new Set<string>();
+  const snapshotted = new Set<string>();
+
+  // The overwrite exception (round 7, fund 3), identical for posts/tombstones.
+  const shouldSkipPreExisting = (key: string): boolean => preExisting.has(key) && !overwrite;
+
+  const ensureSnapshot = (householdId: string): void => {
+    if (snapshotted.has(householdId)) return;
+    snapshotted.add(householdId);
+    for (const row of scopeFor(householdId).offers.list()) {
+      const key = keyOf(householdId, row.store, row.item_key, row.valid_from, row.valid_to);
+      preExisting.add(key);
+      current.add(key);
+    }
+  };
+
+  const textField = (raw: Record<string, unknown>, camel: string, snake?: string): string => {
+    const value = pickField(raw, camel, snake);
+    return typeof value === 'string' ? value.trim() : '';
+  };
+
+  return {
+    upsert(householdId, offer) {
+      ensureSnapshot(householdId);
+      const raw = offer as unknown as Record<string, unknown>;
+      const store = textField(raw, 'store');
+      const itemKey = textField(raw, 'itemKey', 'item_key');
+      const from = textField(raw, 'validFrom', 'valid_from');
+      const to = textField(raw, 'validTo', 'valid_to');
+      const identity = [store, itemKey, from, to].join('|');
+      const key = keyOf(householdId, store, itemKey, from, to);
+      if (shouldSkipPreExisting(key)) {
+        return { status: 'skipped-pre-existing', identity };
+      }
+      const isUpdate = current.has(key);
+      scopeFor(householdId).offers.upsert(offer);
+      current.add(key);
+      return { status: isUpdate ? 'updated' : 'inserted', identity };
+    },
+    removeByIdentity(householdId, identityParts) {
+      ensureSnapshot(householdId);
+      const { store, itemKey, validFrom, validTo } = identityParts;
+      const identity = identityText(identityParts);
+      const key = keyOf(householdId, store, itemKey, validFrom, validTo);
+      if (shouldSkipPreExisting(key)) {
+        return { status: 'skipped-pre-existing', identity };
+      }
+      const removed = scopeFor(householdId).offers.removeByIdentity(store, itemKey, validFrom, validTo);
+      current.delete(key);
+      return { status: removed ? 'removed' : 'absent', identity };
+    },
+    netInserted() {
+      return [...current].filter((key) => !preExisting.has(key)).length;
+    },
+  };
 }
