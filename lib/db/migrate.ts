@@ -74,13 +74,27 @@ export function migrate(): MigrationResult {
     // retries cleanly. Immediate (BEGIN IMMEDIATE) takes the write lock up
     // front, so a second process cannot slip between the applied-check
     // above and the write and fail this one with SQLITE_BUSY_SNAPSHOT.
-    sqlite
-      .transaction(() => {
+    // Issue #50: the version check is REPEATED as the first statement
+    // inside the transaction (the backfill marker pattern below): a
+    // second process may have applied this version between the snapshot
+    // above and taking the write lock, and this run must then report the
+    // version as skipped instead of crashing on its SQL.
+    const outcome = sqlite
+      .transaction((): 'applied' | 'skipped' => {
+        const appliedInsideTransaction = sqlite
+          .prepare('SELECT version FROM _migrations WHERE version = ?')
+          .get(version);
+        if (appliedInsideTransaction) return 'skipped';
         sqlite.exec(sql);
         record.run(version, new Date().toISOString());
+        return 'applied';
       })
       .immediate();
-    applied.push(version);
+    if (outcome === 'skipped') {
+      skipped.push(version);
+    } else {
+      applied.push(version);
+    }
   }
 
   /* Offers backfill (#25): after the SQL files, copy the old weeks.offers

@@ -149,10 +149,10 @@ export function ImportBrowserState({ households }: { households: ImportHousehold
               <p className="muted">
                 {importableCount}{' '}
                 {importableCount === 1 ? 'post kan importeres' : 'poster kan importeres'}.
-                Importerer du samme data igen, springes de poster over i stedet for at blive
-                dobbelt. Importen kan både erstatte eksisterende tilbud og slette dem,
-                snapshotet markerer som fjernet — med overskrivning gælder det også manuelt
-                indtastede rækker.
+                Findes en post allerede hos husstanden, springes den over i stedet for at blive
+                importeret — også hvis du selv har indtastet den manuelt. Sletninger i
+                snapshotet fjerner kun tilbud, som importen selv har oprettet i samme kørsel,
+                og importen genindfører ikke automatisk et tilbud, husstanden har slettet.
               </p>
             ) : (
               <p className="muted">Der er ingen kendte poster at importere i denne browser.</p>
