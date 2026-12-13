@@ -5,6 +5,15 @@
 // lib/tilbud/import, so manual entry and JSON import share one rule set;
 // an OwnershipError is mapped to a generic message and never serialised
 // to the client (household ids must not leak).
+//
+// Round 3 (fund 1): manual entry and JSON import write ONLY into the
+// current ISO week's row (weeks.getByYearWeek, created when missing) and
+// merge against that week's own offers only — no other week's offers are
+// changed, cleared or copied, and a locked current week (status
+// 'locked' in the weeks schema) rejects the write instead of landing
+// anywhere else. Removal is the one explicit exception to "current week
+// only": it deletes the named offer from the week row that actually
+// stores it, leaving every other week untouched.
 
 'use server';
 
@@ -43,6 +52,8 @@ export type OfferActionResult =
 
 const HOUSEHOLD_NOT_FOUND = 'Husstanden blev ikke fundet.';
 const HOUSEHOLD_OPEN_FAILED = 'Husstanden kunne ikke åbnes. Prøv igen.';
+const CURRENT_WEEK_LOCKED =
+  'Indeværende uge er låst, så tilbuddet ikke kunne gemmes. Prøv igen i en ulåst uge.';
 
 type Scope = ReturnType<typeof withHousehold>;
 
@@ -58,32 +69,47 @@ function readAllOffers(scope: Scope): Offer[] {
   return collectStoredOffers(scope.weeks.list().map((week) => week.offers));
 }
 
-/* Offers are kept in one place: the household's latest week row (created for
-   the current ISO week when the household has none yet). Other weeks have
-   their stored items cleared so a flattened read never sees duplicates. */
-function persistOffers(scope: Scope, offers: Offer[]): Offer[] {
-  const weeks = scope.weeks.list();
-  if (weeks.length === 0) {
-    const { year, week } = isoWeekAndYear(new Date());
-    scope.weeks.create({ year, week_number: week, offers: serializeStoredOffers(offers, '{}') });
-    return readAllOffers(scope);
+/* Merge incoming offers into the current ISO week's own offers (found by
+   year+week-number, never the latest row in list order) and write the
+   result back to that one row (created first when the household has no
+   row for the current ISO week yet) — the only row manual entry and JSON
+   import may write to. Other weeks are neither read for merging nor
+   written, so their stored offers stay byte-identical. A locked current
+   week (weeks.status === 'locked') rejects the write. The returned list
+   is the flattened read across all weeks — the same read model the pages
+   use — so historical offers remain visible without ever being moved. */
+function persistToCurrentWeek(scope: Scope, incoming: Offer[]): OfferActionResult {
+  const { year, week } = isoWeekAndYear(new Date());
+  const record = scope.weeks.getByYearWeek(year, week);
+  if (record?.status === 'locked') {
+    return { ok: false, errors: [CURRENT_WEEK_LOCKED] };
   }
-  const target = weeks[weeks.length - 1];
-  for (const week of weeks) {
-    if (week.id === target.id) {
-      scope.weeks.update(week.id, { offers: serializeStoredOffers(offers, week.offers) });
-    } else if (parseStoredOffers(week.offers).length > 0) {
-      scope.weeks.update(week.id, { offers: serializeStoredOffers([], week.offers) });
-    }
+  const currentOffers = record ? parseStoredOffers(record.offers).offers : [];
+  const merged = mergeOffers(currentOffers, incoming);
+  if (record) {
+    scope.weeks.update(record.id, { offers: serializeStoredOffers(merged, record.offers) });
+  } else {
+    scope.weeks.create({
+      year,
+      week_number: week,
+      offers: serializeStoredOffers(merged, '{}'),
+    });
   }
-  return readAllOffers(scope);
+  return { ok: true, offers: readAllOffers(scope) };
 }
 
-function failure(err: unknown): OfferActionResult {
-  if (err instanceof OwnershipError) {
-    return { ok: false, errors: [HOUSEHOLD_OPEN_FAILED] };
+/* Removal deletes the named offer from the week row(s) that actually
+   store it (each such row is rewritten without that one offer); weeks
+   that do not store it are never touched. Nothing is migrated between
+   weeks. */
+function removeFromStoringWeeks(scope: Scope, key: string): Offer[] {
+  for (const week of scope.weeks.list()) {
+    const stored = parseStoredOffers(week.offers).offers;
+    if (!stored.some((offer) => offerIdentity(offer) === key)) continue;
+    const remaining = stored.filter((offer) => offerIdentity(offer) !== key);
+    scope.weeks.update(week.id, { offers: serializeStoredOffers(remaining, week.offers) });
   }
-  throw err;
+  return readAllOffers(scope);
 }
 
 /* Shared action skeleton: resolve the household scope, then run the action;
@@ -97,7 +123,10 @@ function runWithScope(
     if (!scope) return { ok: false, errors: [HOUSEHOLD_NOT_FOUND] };
     return action(scope);
   } catch (err) {
-    return failure(err);
+    if (err instanceof OwnershipError) {
+      return { ok: false, errors: [HOUSEHOLD_OPEN_FAILED] };
+    }
+    throw err;
   }
 }
 
@@ -125,7 +154,7 @@ export async function addOffer(
     const check = validateImport([candidate]);
     if (!check.ok) return { ok: false, errors: check.errors };
 
-    return { ok: true, offers: persistOffers(scope, mergeOffers(readAllOffers(scope), check.offers)) };
+    return persistToCurrentWeek(scope, check.offers);
   });
 }
 
@@ -137,7 +166,7 @@ export async function importOffers(
     const check = validateImport(jsonText);
     if (!check.ok) return { ok: false, errors: check.errors };
 
-    return { ok: true, offers: persistOffers(scope, mergeOffers(readAllOffers(scope), check.offers)) };
+    return persistToCurrentWeek(scope, check.offers);
   });
 }
 
@@ -152,7 +181,6 @@ export async function removeOffer(
       identity?.validFrom ?? '',
       identity?.validTo ?? '',
     ].join('|');
-    const remaining = readAllOffers(scope).filter((offer) => offerIdentity(offer) !== key);
-    return { ok: true, offers: persistOffers(scope, remaining) };
+    return { ok: true, offers: removeFromStoringWeeks(scope, key) };
   });
 }

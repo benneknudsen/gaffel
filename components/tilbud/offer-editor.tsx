@@ -8,12 +8,14 @@
 "use client";
 
 import { useState, type FormEvent } from 'react';
+/* Relative imports (not "@/…") so Vitest, which has no "@" alias configured,
+   can load the /tilbud page chain directly in test/tilbud.test.ts. */
 import {
   addOffer,
   importOffers,
   removeOffer,
   type OfferActionResult,
-} from '@/app/tilbud/actions';
+} from '../../app/tilbud/actions';
 import {
   OFFER_STORES,
   OFFER_STORE_LABELS,
@@ -22,7 +24,7 @@ import {
   type Offer,
   type OfferStatus,
   type OfferStore,
-} from '@/lib/tilbud/model';
+} from '../../lib/tilbud/model';
 
 const JSON_EXAMPLE = JSON.stringify(
   [
@@ -88,6 +90,11 @@ export function OfferEditor({
     const hit = manualErrors.find((error) => error.startsWith(prefix));
     return hit ? hit.slice(prefix.length) : undefined;
   }
+
+  /* Manual errors without an offers[0].<field> prefix (e.g. a locked
+     current week, or a failed removal) have no field to attach to —
+     they are shown as a general alert below instead of disappearing. */
+  const genericManualErrors = manualErrors.filter((error) => !error.startsWith('offers[0].'));
 
   const storeError = fieldMessage('store');
   const itemKeyError = fieldMessage('itemKey');
@@ -194,6 +201,16 @@ export function OfferEditor({
         <p role="status" aria-live="polite">
           {notice}
         </p>
+      ) : null}
+
+      {genericManualErrors.length > 0 ? (
+        <ul className="tilbud__errors" role="alert">
+          {genericManualErrors.map((error, index) => (
+            <li key={`${error}-${index}`} className="err">
+              {error}
+            </li>
+          ))}
+        </ul>
       ) : null}
 
       {offers.length === 0 ? (

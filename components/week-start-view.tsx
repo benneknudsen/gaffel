@@ -6,7 +6,10 @@
 // (#25) — the browser copy of the setup is never read here. Step 03 lists the
 // household's entered/imported offers (gaffel never fetches a flyer); with no
 // current offers it shows an empty state and planning continues without
-// offers. Remaining demo prices stay explicitly marked as demo (#20).
+// offers. The week state's offers are rebuilt from those same server-read
+// offers (withRealOffers) at every entry point, so the seed/persisted demo
+// flyers never preselect shops or reach step 04 / plan generation (#25
+// round 2). Remaining demo prices stay explicitly marked as demo (#20).
 
 "use client";
 
@@ -57,13 +60,15 @@ import {
 } from '@/lib/gaffel-state';
 import {
   balanceHtmlFor,
+  canGenerateFromOffers,
   dayNoteVisible,
-  flyerStatus,
   genToastFor,
+  selForWeek,
   sigFor,
   summariesFor,
   validateStep,
   validateZip,
+  withRealOffers,
 } from '@/lib/gaffel-weekflow';
 import {
   offerIdentity,
@@ -89,13 +94,6 @@ function esc(s: string): string {
 
 function shortName(n: string): string {
   return n.split(' med ')[0];
-}
-
-/* New weeks start from the live shops (both live flyers); a started week's
-   persisted shop choice is kept as saved. */
-function selForWeek(w: WeekState): string[] {
-  if (w.weekStatus === 'new') return w.stores.filter((k) => w.offers[k] && w.offers[k].live);
-  return w.stores.slice();
 }
 
 /* ───────── Loader: ported from G.loader (gaffel.js lines 1067-1173), same
@@ -330,15 +328,22 @@ export function WeekStartView({
   seed46,
   seed,
   offers = [],
+  householdId = null,
 }: {
   seedSetup: Setup;
   seed46: WeekState;
   seed: WeekState;
   /* The household's own entered/imported offers, read server-side (#25). */
   offers?: Offer[];
+  /* Explicitly selected household (#25 round 3): links to /tilbud keep
+     ?husstand=<id> so the offers page stays on the same household when
+     several exist. Null (no household) links to plain /tilbud. */
+  householdId?: string | null;
 }) {
   const router = useRouter();
-  const initial = seed || seed46;
+  /* Demo flyers in the seed are dropped immediately: the week state only
+     ever carries the server-read offers (same source as step 03). */
+  const initial = withRealOffers(seed || seed46, offers, new Date());
   const [weekState, setWeekState] = useState<WeekState>(initial);
   const [setup, setSetup] = useState<Setup>(seedSetup);
   const [own, setOwn] = useState<Recipe[]>([]);
@@ -382,6 +387,11 @@ export function WeekStartView({
       : `${offerSummary.current.length} aktuelle tilbud`,
     sums[3],
   ];
+  /* Zero current offers disables "Ud fra tilbud" and the demo shops. */
+  const hasCurrentOffers = offerSummary.current.length > 0;
+  const tilbudHref = householdId ? `/tilbud?husstand=${encodeURIComponent(householdId)}` : '/tilbud';
+  const currentCountForStore = (storeKey: string): number =>
+    offerSummary.current.filter((offer) => offer.store === storeKey).length;
   const kidLabel = setup.kidName || '';
 
   function toast(msg: string) {
@@ -392,8 +402,11 @@ export function WeekStartView({
   }
 
   function commit(next: WeekState) {
-    setWeekState(next);
-    save(next);
+    /* Persisted states never carry demo flyers: offers always come from
+       the server-read validated list. */
+    const clean = withRealOffers(next, offers, nowDate);
+    setWeekState(clean);
+    save(clean);
   }
 
   function stopRead() {
@@ -409,13 +422,18 @@ export function WeekStartView({
     setZip(seedSetup.zip || '');
     const active = loadActiveWeek(seedSetup);
     let target = active;
+    let handedOver = false;
     if (active.weekStatus !== 'new') {
       const open = WEEK_NOS.map((n) => load(n, seedSetup)).find((w) => w.weekStatus === 'new');
       if (open) {
         target = open;
-        save(target);
+        handedOver = true;
       }
     }
+    /* Persisted states may still carry demo flyers — rebuild their offers
+       from the server-read list before anything reads them. */
+    target = withRealOffers(target, offers, new Date());
+    if (handedOver) save(target);
     setWeekState(target);
     setDays(target.days.slice());
     setSel(selForWeek(target));
@@ -504,7 +522,7 @@ export function WeekStartView({
     if (i === 2 && readSig !== sig) setReadSig(sig);
     if (i === 3 && entering) {
       /* the week becomes a draft here; nothing is locked yet */
-      const started = startWeek(weekState, { days, stores: sel, remember }, setup);
+      const started = startWeek(withRealOffers(weekState, offers, nowDate), { days, stores: sel, remember }, setup);
       commit(started.state);
       setSetup(started.setup);
     }
@@ -547,7 +565,7 @@ export function WeekStartView({
     const idx = weekIdx + delta;
     if (idx < 0 || idx >= WEEK_NOS.length) return;
     const n = WEEK_NOS[idx];
-    const loaded = load(n, setup);
+    const loaded = withRealOffers(load(n, setup), offers, nowDate);
     save(loaded);
     stopRead();
     setReadSig('');
@@ -578,6 +596,8 @@ export function WeekStartView({
   /* ───────── Step 02: shops, flyers, postcode ───────── */
 
   function toggleStore(k: string, checked: boolean) {
+    /* Demo shops stay disabled while there are no current offers. */
+    if (!hasCurrentOffers && FLYERS[k] && FLYERS[k].live) return;
     setSel((prev) => Object.keys(FLYERS).filter((x) => (x === k ? checked : prev.indexOf(x) !== -1)));
     setMax((m) => Math.min(m, 1));
     stopRead();
@@ -635,16 +655,24 @@ export function WeekStartView({
   }
 
   function gen(mode: PlanMode) {
-    const ids = buildPlan(weekState, mode, setup, own);
+    /* "Ud fra tilbud" refuses without real current offers — it can never
+       be generated from demo flyers (`avis` with zero current offers is
+       blocked here and the button is disabled in step 04). */
+    if (!canGenerateFromOffers(mode, offerSummary.current.length)) {
+      toast('Ingen aktuelle tilbud — “Ud fra tilbud” er deaktiveret, indtil du indtaster eller importerer tilbud.');
+      return;
+    }
+    const stateForPlan = withRealOffers(weekState, offers, nowDate);
+    const ids = buildPlan(stateForPlan, mode, setup, own);
     if (!ids || ids.length < 4) {
       toast(mode === 'avis' ? 'Der er ikke fire tilbudsretter nok i banken i denne uge' : 'Der er ikke nok retter i banken til et forslag');
       return;
     }
     setSwapping(null);
-    const next = applyPlan(weekState, ids);
+    const next = applyPlan(stateForPlan, ids);
     commit(next);
     const st = planStats(next, ids, own);
-    toast(genToastFor(mode, st));
+    toast(genToastFor(mode, st, { currentOfferCount: offerSummary.current.length }));
   }
 
   function handleLock() {
@@ -909,7 +937,21 @@ export function WeekStartView({
         <legend className="label">Kig i disse butikker</legend>
         <div className="opts" id="flyers">
           {Object.keys(FLYERS).map((k) => {
-            const fs = flyerStatus(weekState.offers, sel, k);
+            /* Status comes from the household's own current offers, never
+               from demo flyers. With zero current offers the demo shops
+               are disabled (and toggleStore refuses them too). */
+            const storeCurrent = currentCountForStore(k);
+            const demoShopDisabled = !hasCurrentOffers && !!FLYERS[k].live;
+            const statusText =
+              storeCurrent > 0
+                ? `${storeCurrent} aktuelle tilbud · fra det, du selv har hentet ind`
+                : demoShopDisabled
+                  ? 'demoavis deaktiveret — ingen aktuelle tilbud'
+                  : FLYERS[k].day
+                    ? sel.indexOf(k) !== -1
+                      ? 'venter til ' + FLYERS[k].day
+                      : 'kommer ' + FLYERS[k].day
+                    : 'ingen aktuelle tilbud i denne butik';
             return (
               <label className="opt" key={k}>
                 <input
@@ -917,6 +959,8 @@ export function WeekStartView({
                   name="wstore"
                   value={k}
                   checked={sel.indexOf(k) !== -1}
+                  disabled={demoShopDisabled}
+                  aria-describedby={demoShopDisabled ? 'noOffersNote' : undefined}
                   onChange={(e) => toggleStore(k, e.target.checked)}
                 />
                 <span className="opt__mark">
@@ -928,22 +972,23 @@ export function WeekStartView({
                   <span>{FLYERS[k].name}</span>
                   <small>
                     Avis uge {weekState.week} ·{' '}
-                    <span data-flyer={k}>
-                      {fs.bold ? (
-                        <>
-                          <b>{fs.bold}</b>
-                          {fs.rest}
-                        </>
-                      ) : (
-                        fs.rest
-                      )}
-                    </span>
+                    <span data-flyer={k}>{statusText}</span>
                   </small>
                 </span>
               </label>
             );
           })}
         </div>
+        {!hasCurrentOffers ? (
+          <p className="mononote" id="noOffersNote">
+            Ingen aktuelle tilbud: demo-butikkerne er deaktiveret, fordi gaffel ikke henter aviser.
+            Indtast eller importér dine egne tilbud for at bruge “Ud fra tilbud” — du kan stadig
+            planlægge ugen uden tilbud.{' '}
+            <a className="link" href={tilbudHref}>
+              Indtast tilbud
+            </a>
+          </p>
+        ) : null}
         <p className="err" id="shopErr" hidden={!shopError}>
           Ingen butik valgt — ugen kan stadig planlægges uden tilbud.
         </p>
@@ -986,7 +1031,11 @@ export function WeekStartView({
         </span>
       </label>
       <p className="mononote">gaffel bruger kun de tilbudsaviser, du selv henter ind — ikke din historik.</p>
-      <p className="mononote">Demo: avisstatus og tilbudstal er simulerede — gaffel henter ingen aviser endnu.</p>
+      {hasCurrentOffers ? (
+        <p className="mononote">Butiksstatus ovenfor viser dine egne indtastede/importerede tilbud — gaffel henter ingen aviser.</p>
+      ) : (
+        <p className="mononote">Demo: uden dine egne tilbud er der ingen avisstatus at vise — gaffel henter ingen aviser endnu.</p>
+      )}
       <div className="step__nav">
         <button type="button" className="btn btn--line" data-next="0" onClick={() => go(0)}>
           Tilbage
@@ -1006,7 +1055,7 @@ export function WeekStartView({
             tilbud — gaffel henter aldrig en avis for dig.
           </p>
           <p>
-            <a className="btn btn--line btn--small" href="/tilbud">
+            <a className="btn btn--line btn--small" href={tilbudHref}>
               Indtast eller importér tilbud
             </a>
           </p>
@@ -1067,10 +1116,14 @@ export function WeekStartView({
       <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
         Fire forslag ud fra eksempeltilbud (demo). De er kladder: behold dem, eller skift til et alternativ.
       </p>
-      {offerSummary.current.length === 0 ? (
-        <p className="mononote">
+      {!hasCurrentOffers ? (
+        <p className="mononote" id="avisDisabledNote">
           Ingen aktuelle tilbud lige nu — forslagene herunder bruger kun eksempelpriser (demo),
-          ikke rigtige tilbud.
+          ikke rigtige tilbud. “Ud fra tilbud” er deaktiveret, indtil du indtaster eller
+          importerer tilbud.{' '}
+          <a className="link" href={tilbudHref}>
+            Indtast tilbud
+          </a>
         </p>
       ) : null}
       <p className="mononote" id="dayNote" hidden={!dayNoteVisible(days)}>
@@ -1083,7 +1136,7 @@ export function WeekStartView({
         <button type="button" className="btn btn--line btn--small" id="suggRandom" onClick={() => gen('overrask')}>
           Overrask mig
         </button>
-        <button type="button" className="btn btn--line btn--small" id="suggOffers" onClick={() => gen('avis')}>
+        <button type="button" className="btn btn--line btn--small" id="suggOffers" disabled={!hasCurrentOffers} aria-describedby={!hasCurrentOffers ? 'avisDisabledNote' : undefined} onClick={() => gen('avis')}>
           Ud fra tilbud
         </button>
         <a className="btn btn--line btn--small" href="/opskrifter">

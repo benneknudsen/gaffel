@@ -4,12 +4,27 @@
 // (#25): setups.get() via withHousehold(id) and the offers stored in the
 // household's weeks — never from the browser copy. force-dynamic: the page
 // reads the database at request time, so the build never touches it.
+//
+// Round 3 (fund 2): the household is never picked by list index. With one
+// household it is used directly; with none, the neutral setup below is
+// used and nothing is read from a household; with several, only an
+// explicit ?husstand=<id> validated server-side via getHousehold() (see
+// resolveHouseholdSelection in lib/gaffel-weekflow) selects one —
+// otherwise a chooser is shown and the week-start view is not rendered.
 
 import type { Metadata } from 'next';
 import type { CSSProperties } from 'react';
 import { WeekStartView } from '@/components/week-start-view';
-import { listHouseholds, migrate, withHousehold } from '@/lib/db';
+import {
+  assertOwnership,
+  getHousehold,
+  listHouseholds,
+  migrate,
+  withHousehold,
+  type Household,
+} from '@/lib/db';
 import { collectStoredOffers } from '@/lib/tilbud/import';
+import { requestedHouseholdId, resolveHouseholdSelection, withRealOffers } from '@/lib/gaffel-weekflow';
 import { seedWeek, type Setup } from '@/lib/gaffel-state';
 
 export const metadata: Metadata = {
@@ -19,6 +34,10 @@ export const metadata: Metadata = {
 
 /* The saved setup and offers are read fresh from the database per request. */
 export const dynamic = 'force-dynamic';
+
+type PageProps = {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+};
 
 function cssVars(obj: Record<string, string | number>): CSSProperties {
   return obj as CSSProperties;
@@ -50,6 +69,40 @@ const NEUTRAL_SETUP: Setup = {
   allergens: [],
 };
 
+function HouseholdChooser({
+  households,
+  invalid,
+}: {
+  households: readonly Household[];
+  invalid: boolean;
+}) {
+  return (
+    <section className="wrap" aria-labelledby="ugeHouseholdTitle">
+      <h2 className="h2" id="ugeHouseholdTitle">
+        Vælg husstand
+      </h2>
+      {invalid ? (
+        <p className="err" role="alert">
+          Den valgte husstand blev ikke fundet. Vælg en husstand nedenfor.
+        </p>
+      ) : null}
+      <p className="muted">
+        Der er flere husstande. Vælg den husstand, ugen hører til — der vises og bruges kun den
+        valgte husstands opsætning og tilbud.
+      </p>
+      <ul>
+        {households.map((household) => (
+          <li key={household.id}>
+            <a href={`/uge/start?husstand=${encodeURIComponent(household.id)}`}>
+              {household.name}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function WeekStartIntro() {
   return (
     <section className="phead intro" aria-labelledby="pTitle">
@@ -72,11 +125,27 @@ function WeekStartIntro() {
   );
 }
 
-export default function Page() {
+export default async function Page({ searchParams }: PageProps = {}) {
   migrate();
-  const first = listHouseholds()[0] ?? null;
-  const scope = first ? withHousehold(first.id) : null;
+  const households = listHouseholds();
+  const sp = (await searchParams) || {};
+  const requested = sp.husstand;
+  const selection = resolveHouseholdSelection(households, requested, getHousehold);
+
+  if (selection.kind === 'choose') {
+    return (
+      <main id="main">
+        <script dangerouslySetInnerHTML={{ __html: "document.documentElement.classList.add('js')" }} />
+        <WeekStartIntro />
+        <HouseholdChooser households={households} invalid={requestedHouseholdId(requested).length > 0} />
+      </main>
+    );
+  }
+
+  const selected = selection.kind === 'selected' ? selection.household : null;
+  const scope = selected ? withHousehold(selected.id) : null;
   const saved = scope ? scope.setups.get() : null;
+  if (saved && selected) assertOwnership(selected.id, saved);
 
   const setup: Setup = saved
     ? {
@@ -96,13 +165,22 @@ export default function Page() {
 
   const offers = scope ? collectStoredOffers(scope.weeks.list().map((week) => week.offers)) : [];
 
-  const seed = seedWeek(46, setup);
+  /* The seed week's demo flyers are replaced by the same server-read,
+     validated offers step 03 lists, so no demo offer reaches the plan
+     path even on first render (#25 round 2). */
+  const seed = withRealOffers(seedWeek(46, setup), offers);
 
   return (
     <main id="main">
       <script dangerouslySetInnerHTML={{ __html: "document.documentElement.classList.add('js')" }} />
       <WeekStartIntro />
-      <WeekStartView seedSetup={setup} seed46={seed} seed={seed} offers={offers} />
+      <WeekStartView
+        seedSetup={setup}
+        seed46={seed}
+        seed={seed}
+        offers={offers}
+        householdId={selected ? selected.id : null}
+      />
     </main>
   );
 }

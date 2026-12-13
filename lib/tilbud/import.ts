@@ -17,10 +17,13 @@
 // Storage: offers live inside the existing weeks.offers JSON column as a map
 // store -> { live, day, count, items } (the column's original shape, extended
 // with the item list). parseStoredOffers() also reads a bare array and an
-// { offers: [...] } object, and returns [] for legacy/corrupt values.
+// { offers: [...] } object, validates item by item, and returns the valid
+// offers plus how many items were skipped — one bad stored item never drops
+// the rest, and legacy/corrupt values yield no offers.
 
 import {
   isOfferStore,
+  isValidPriceOre,
   offerIdentity,
   type Offer,
   type OfferProvenance,
@@ -127,11 +130,7 @@ export function validateImport(
 
     let priceOre: number | null = null;
     if (raw.priceOre !== undefined && raw.priceOre !== null) {
-      if (
-        typeof raw.priceOre === 'number' &&
-        Number.isInteger(raw.priceOre) &&
-        raw.priceOre > 0
-      ) {
+      if (isValidPriceOre(raw.priceOre)) {
         priceOre = raw.priceOre;
       } else {
         fail('priceOre', 'skal være heltal i øre');
@@ -248,18 +247,29 @@ export function mergeOffers(existing: readonly Offer[], incoming: readonly Offer
   return [...byIdentity.values()];
 }
 
+export interface ParseStoredOffersResult {
+  offers: Offer[];
+  /** How many stored items were invalid and skipped (item-by-item read). */
+  skipped: number;
+}
+
 /* Read offers out of a weeks.offers JSON value. Accepts the stored map
    shape (store -> { items }), a bare array, or { offers: [...] }; anything
-   else (legacy flyer map without items, corrupt JSON) yields no offers. */
-export function parseStoredOffers(raw: string | null | undefined): Offer[] {
-  if (!raw || !raw.trim()) return [];
+   else (legacy flyer map without items, corrupt JSON) yields no offers.
+   Each item is validated on its own: invalid items (bad price — zero,
+   negative, fractional or above MAX_PRICE_ORE — unknown store, bad dates…)
+   are skipped and counted, never dropping the valid rest of the list. */
+export function parseStoredOffers(
+  raw: string | null | undefined,
+): ParseStoredOffersResult {
+  if (!raw || !raw.trim()) return { offers: [], skipped: 0 };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    return [];
+    return { offers: [], skipped: 0 };
   }
-  let list: unknown[] | null = null;
+  let list: unknown[] = [];
   if (Array.isArray(parsed)) {
     list = parsed;
   } else if (isRecord(parsed) && Array.isArray(parsed.offers)) {
@@ -269,15 +279,41 @@ export function parseStoredOffers(raw: string | null | undefined): Offer[] {
       isRecord(value) && Array.isArray(value.items) ? value.items : [],
     );
   }
-  if (!list || list.length === 0) return [];
-  const result = validateImport(list);
-  return result.ok ? result.offers : [];
+  if (list.length === 0) return { offers: [], skipped: 0 };
+
+  const offers: Offer[] = [];
+  let skipped = 0;
+  for (const item of list) {
+    const result = validateImport([item]);
+    if (result.ok) offers.push(...result.offers);
+    else skipped += 1;
+  }
+  return { offers, skipped };
+}
+
+export interface CollectStoredOffersResult {
+  offers: Offer[];
+  /** Total invalid items skipped across all raws. */
+  skipped: number;
 }
 
 /* Flatten the offers of several weeks.offers values into one deduplicated
-   list (later weeks win on identical identity). */
+   list (later weeks win on identical identity), reporting skipped items. */
+export function collectStoredOffersDetailed(
+  raws: readonly (string | null | undefined)[],
+): CollectStoredOffersResult {
+  const offers: Offer[] = [];
+  let skipped = 0;
+  for (const raw of raws) {
+    const parsed = parseStoredOffers(raw);
+    skipped += parsed.skipped;
+    offers.push(...parsed.offers);
+  }
+  return { offers: mergeOffers([], offers), skipped };
+}
+
 export function collectStoredOffers(raws: readonly (string | null | undefined)[]): Offer[] {
-  return mergeOffers([], raws.flatMap((raw) => parseStoredOffers(raw)));
+  return collectStoredOffersDetailed(raws).offers;
 }
 
 /* Serialise offers back into the weeks.offers column, preserving unrelated

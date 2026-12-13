@@ -61,16 +61,31 @@ function isoDay(now: Date | string): string {
   return date.toISOString().slice(0, 10);
 }
 
-/* An offer is only usable as a current price when it has a price and today
-   falls inside its validity window. A missing/non-finite price is
-   "unknown-price"; a price outside the window is reported "expired" (which
-   in v1 also covers not-yet-valid offers — there is no upcoming state), so
-   expired or unknown prices never appear as current. */
+/* A usable price is a positive whole number of øre up to a sane ceiling
+   (10.000.000 øre = 100.000 kr). Zero, negatives, fractions, non-numbers and
+   anything above the ceiling are not prices at all (#25 round 2): they are
+   "unknown-price", never "current". */
+export const MAX_PRICE_ORE = 10_000_000;
+
+export function isValidPriceOre(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= MAX_PRICE_ORE
+  );
+}
+
+/* An offer is only usable as a current price when it has a valid price (see
+   isValidPriceOre) and today falls inside its validity window. A missing or
+   invalid price is "unknown-price"; a price outside the window is reported
+   "expired" (which in v1 also covers not-yet-valid offers — there is no
+   upcoming state), so expired or unknown prices never appear as current. */
 export function statusOf(
   offer: Pick<Offer, 'priceOre' | 'validFrom' | 'validTo'>,
   now: Date | string,
 ): OfferStatus {
-  if (typeof offer.priceOre !== 'number' || !Number.isFinite(offer.priceOre)) {
+  if (!isValidPriceOre(offer.priceOre)) {
     return 'unknown-price';
   }
   const today = isoDay(now);
