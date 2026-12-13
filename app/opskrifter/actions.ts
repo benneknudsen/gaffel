@@ -8,6 +8,7 @@
 'use server';
 
 import { OwnershipError, migrate, withHousehold } from '../../lib/db';
+import { isoWeekAndYear } from '../../lib/import/browserstate';
 import {
   currentHouseholdId,
   formToNewRecipe,
@@ -21,6 +22,9 @@ import {
 } from '../../lib/opskrifter/mapping';
 
 export interface OwnRecipeIngredientInput {
+  /* Stable id from reading the recipe (#24 round 4). Optional: absent
+     means a new ingredient on save, never a positional match. */
+  sid?: string;
   name: string;
   qty: number;
   unit: string;
@@ -34,8 +38,16 @@ export interface OwnRecipeIngredientInput {
 }
 
 export interface OwnRecipeStepInput {
+  /* Stable id from reading the recipe (#24 round 4). Optional: absent
+     means a new step on save, never a positional match. */
+  sid?: string;
   title: string;
   description: string;
+  /* Step timer in seconds when known (carried through unchanged by the
+     editor, like the ingredient prices). Absent means "keep the timer of
+     the sid-matched stored step on update, default 0 for a new step" —
+     never a positional inheritance (#24 round 4). */
+  timerSec?: number;
 }
 
 export interface OwnRecipeInput {
@@ -58,6 +70,7 @@ export type OwnRecipeFieldKey =
   | 'steps'
   | 'household'
   | 'id'
+  | 'day'
   | 'form';
 
 export type OwnRecipeFieldErrors = Partial<Record<OwnRecipeFieldKey, string>>;
@@ -74,9 +87,26 @@ export type DeleteOwnRecipeResult =
   | { ok: true; id: string }
   | { ok: false; fieldErrors: OwnRecipeFieldErrors };
 
+export interface ChosenWeekItem {
+  id: string;
+  weekId: string;
+  dayKey: string;
+  slot: number;
+  recipeId: string;
+  recipeName: string;
+}
+
+export type ChooseRecipeForDayResult =
+  | { ok: true; weekItem: ChosenWeekItem }
+  | { ok: false; fieldErrors: OwnRecipeFieldErrors };
+
 const NOT_FOUND = 'Opskriften blev ikke fundet.';
 const HOUSEHOLD_NOT_FOUND = 'Husstanden blev ikke fundet.';
 const SAVE_FAILED = 'Opskriften kunne ikke gemmes. Prøv igen.';
+
+function trimmedSid(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
 
 function validateInput(input: OwnRecipeInput): {
   fieldErrors: OwnRecipeFieldErrors;
@@ -159,7 +189,9 @@ function validateInput(input: OwnRecipeInput): {
         break;
       }
       const allergen = typeof raw.allergen === 'string' ? raw.allergen.trim() : '';
+      const sid = trimmedSid(raw.sid);
       ingredients.push({
+        ...(sid ? { sid } : {}),
         name: ingName,
         qty: raw.qty,
         unit: typeof raw.unit === 'string' ? raw.unit.trim() : '',
@@ -182,9 +214,19 @@ function validateInput(input: OwnRecipeInput): {
         fieldErrors.steps = 'Hvert trin skal have en beskrivelse.';
         break;
       }
+      if (
+        raw.timerSec !== undefined &&
+        (typeof raw.timerSec !== 'number' || !Number.isFinite(raw.timerSec) || raw.timerSec < 0)
+      ) {
+        fieldErrors.steps = 'En trintimer skal være sekunder på 0 eller derover.';
+        break;
+      }
+      const sid = trimmedSid(raw.sid);
       steps.push({
+        ...(sid ? { sid } : {}),
         title: raw && typeof raw.title === 'string' ? raw.title.trim() : '',
         description,
+        ...(typeof raw.timerSec === 'number' ? { timerSec: raw.timerSec } : {}),
       });
     }
   }
@@ -283,8 +325,107 @@ export async function deleteOwnRecipe(id: string): Promise<DeleteOwnRecipeResult
     if (!existing) {
       return { ok: false, fieldErrors: { id: NOT_FOUND } };
     }
+    /* No dead plan rows (#24 round 4): week_items.recipe_id has no FK, so
+       deleting the recipe alone would leave plan rows pointing at a gone
+       recipe. Chosen remedy: remove this household's week_items rows that
+       point at the recipe, before removing the recipe itself. Removing the
+       row (rather than nulling recipe_id, which is NOT NULL with '' as the
+       no-recipe sentinel) frees the day slot honestly — the day is simply
+       unplanned again — instead of leaving a ghost dish name occupying it.
+       scope.weekItems.list() is household-scoped, so other households'
+       rows are never touched. */
+    for (const item of scope.weekItems.list()) {
+      if (item.recipe_id === existing.id) {
+        scope.weekItems.remove(item.id);
+      }
+    }
     scope.ownRecipes.remove(existing.id);
     return { ok: true, id: existing.id };
+  } catch (err) {
+    if (err instanceof OwnershipError) {
+      return { ok: false, fieldErrors: { form: NOT_FOUND } };
+    }
+    throw err;
+  }
+}
+
+/* ───────── “Vælg til dag” (#24 round 3 BLOCKER 2) ───────── */
+
+/* The four plan days, in the prototype's slot order (DISHES id 1-4):
+   man=1, tir=2, tor=3, fre=4. The slot is the week_items uniqueness key
+   (week_id, kind, slot), so one recipe per day is enforced by an update
+   of the existing row instead of a duplicate insert. */
+const DAY_SLOTS: Record<string, number> = { man: 1, tir: 2, tor: 3, fre: 4 };
+
+const DAY_INVALID = 'Vælg en dag: mandag, tirsdag, torsdag eller fredag.';
+
+/* Write the choice as a real week_items row for the current ISO week,
+   creating the week row first when needed. The dish name rides in the
+   payload JSON because week_items has no name column; recipe_id holds
+   the own recipe's id. The caller may only present the choice as made
+   after this returns ok — the row is the choice, nothing is promised
+   before it is written. */
+export async function chooseRecipeForDay(
+  recipeId: string,
+  dayKey: string,
+): Promise<ChooseRecipeForDayResult> {
+  const wantedId = typeof recipeId === 'string' ? recipeId.trim() : '';
+  if (!wantedId) {
+    return { ok: false, fieldErrors: { id: NOT_FOUND } };
+  }
+  const day = typeof dayKey === 'string' ? dayKey.trim().toLowerCase() : '';
+  const slot = DAY_SLOTS[day];
+  if (!slot) {
+    return { ok: false, fieldErrors: { day: DAY_INVALID } };
+  }
+
+  try {
+    migrate();
+    const householdId = currentHouseholdId();
+    if (!householdId) {
+      return { ok: false, fieldErrors: { household: HOUSEHOLD_NOT_FOUND } };
+    }
+    const scope = withHousehold(householdId);
+    /* Scoped lookup: another household's recipe throws OwnershipError and
+       is mapped to the same generic message below — never leaked. */
+    const recipe = scope.ownRecipes.getById(wantedId);
+    if (!recipe) {
+      return { ok: false, fieldErrors: { id: NOT_FOUND } };
+    }
+    if (isExampleDraftForm(rowToForm(recipe))) {
+      /* An example sketch is never chosen as a real dish for a day. */
+      return {
+        ok: false,
+        fieldErrors: { form: 'Eksempelskitser kan ikke vælges til en dag.' },
+      };
+    }
+
+    const { year, week } = isoWeekAndYear(new Date());
+    const weekRow =
+      scope.weeks.getByYearWeek(year, week) ?? scope.weeks.create({ year, week_number: week });
+
+    const fields = {
+      day_key: day,
+      recipe_id: recipe.id,
+      position: slot - 1,
+      payload: JSON.stringify({ name: recipe.name, recipeId: recipe.id }),
+    };
+    const existing = scope.weekItems.getByWeekKindSlot(weekRow.id, 'dish', slot);
+    const item = existing
+      ? scope.weekItems.update(existing.id, fields)
+      : scope.weekItems.create({ week_id: weekRow.id, kind: 'dish', slot, ...fields });
+
+    return {
+      ok: true,
+      weekItem: {
+        id: item.id,
+        weekId: item.week_id,
+        dayKey: item.day_key,
+        slot: item.slot,
+        recipeId: item.recipe_id,
+        recipeName: recipe.name,
+      },
+    };
   } catch (err) {
     if (err instanceof OwnershipError) {
       return { ok: false, fieldErrors: { form: NOT_FOUND } };

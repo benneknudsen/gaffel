@@ -5,7 +5,9 @@
 
 import type { Metadata } from 'next';
 import type { CSSProperties } from 'react';
+import { redirect } from 'next/navigation';
 import { migrate, withHousehold } from '@/lib/db';
+import { chooseRecipeForDay } from './actions';
 import {
   allergenSummary,
   currentHouseholdId,
@@ -33,8 +35,28 @@ function cssVars(obj: Record<string, string | number>): CSSProperties {
   return obj as CSSProperties;
 }
 
-export default function Page() {
+/* “Vælg til dag” (#24 round 3 BLOCKER 2): a server action, not a GET link.
+   It writes the week_items row first (chooseRecipeForDay) and only then
+   redirects back here — the choice is never presented as made before the
+   row exists. A failure comes back as ?valgfejl=1 and is shown as an
+   error, never as a successful choice. */
+async function chooseForDay(formData: FormData) {
+  'use server';
+  const result = await chooseRecipeForDay(
+    String(formData.get('recipeId') ?? ''),
+    String(formData.get('dag') ?? ''),
+  );
+  redirect(result.ok ? '/opskrifter' : '/opskrifter?valgfejl=1');
+}
+
+type PageProps = {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+};
+
+export default async function Page({ searchParams }: PageProps) {
   migrate();
+  const sp = (await searchParams) ?? {};
+  const valgfejl = (Array.isArray(sp.valgfejl) ? sp.valgfejl[0] : sp.valgfejl) === '1';
   /* No implicit default household on GET (#24 round 2): without a household
      created via /setup we show the empty state below instead. */
   const householdId = currentHouseholdId();
@@ -69,6 +91,11 @@ export default function Page() {
             Kun jeres egne opskrifter vises her. Eksempelskitser er mærket og står ikke som gemte
             opskrifter.
           </p>
+          {valgfejl ? (
+            <p className="err" role="alert">
+              Retten blev ikke valgt til dagen. Prøv igen.
+            </p>
+          ) : null}
           {householdId ? (
             <a className="btn btn--ink" href="/opskrifter/ny">
               Skriv en ny opskrift
@@ -150,8 +177,7 @@ export default function Page() {
                           Rediger
                         </a>
                         <form
-                          method="get"
-                          action={`/opskrift/${id}`}
+                          action={chooseForDay}
                           style={{
                             display: 'flex',
                             flexWrap: 'wrap',
@@ -159,6 +185,7 @@ export default function Page() {
                             gap: 'var(--s2)',
                           }}
                         >
+                          <input type="hidden" name="recipeId" value={id} />
                           <label className="sr" htmlFor={`day-${id}`}>
                             Dag til {recipe.name}
                           </label>

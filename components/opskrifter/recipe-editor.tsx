@@ -18,6 +18,9 @@ import {
 import type { AllergenStatus, OwnRecipeForm } from '@/lib/opskrifter/mapping';
 
 interface IngredientRow {
+  /* Stable id from the read form (#24 round 4): sent back unchanged so the
+     save merges on sid, never on position. Absent on a newly added row. */
+  sid?: string;
   name: string;
   qty: string;
   unit: string;
@@ -30,8 +33,13 @@ interface IngredientRow {
 }
 
 interface StepRow {
+  /* Stable id from the read form (#24 round 4), sent back unchanged. */
+  sid?: string;
   title: string;
   description: string;
+  /* Imported step timer: carried through unchanged on save, never shown
+     or edited here (#24 round 3) — dropping it here would reset it to 0. */
+  timerSec?: number;
 }
 
 const emptyIngredient = (): IngredientRow => ({
@@ -60,6 +68,7 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
   const [ingredients, setIngredients] = useState<IngredientRow[]>(
     initial && initial.ingredients.length
       ? initial.ingredients.map((ing) => ({
+          sid: ing.sid,
           name: ing.name,
           qty: String(ing.qty),
           unit: ing.unit,
@@ -72,7 +81,12 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
   );
   const [steps, setSteps] = useState<StepRow[]>(
     initial && initial.steps.length
-      ? initial.steps.map((s) => ({ title: s.title, description: s.description }))
+      ? initial.steps.map((s) => ({
+          sid: s.sid,
+          title: s.title,
+          description: s.description,
+          timerSec: s.timerSec,
+        }))
       : [emptyStep()],
   );
   const [fieldErrors, setFieldErrors] = useState<OwnRecipeFieldErrors>({});
@@ -119,6 +133,7 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
     const ingredientInputs: OwnRecipeIngredientInput[] = ingredients
       .filter((r) => r.name.trim() !== '' || r.qty.trim() !== '' || r.unit.trim() !== '')
       .map((r) => ({
+        sid: r.sid,
         name: r.name.trim(),
         qty: r.qty.trim() === '' ? 0 : Number(r.qty),
         unit: r.unit.trim(),
@@ -129,7 +144,12 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
       }));
     const stepInputs: OwnRecipeStepInput[] = steps
       .filter((r) => r.title.trim() !== '' || r.description.trim() !== '')
-      .map((r) => ({ title: r.title.trim(), description: r.description.trim() }));
+      .map((r) => ({
+        sid: r.sid,
+        title: r.title.trim(),
+        description: r.description.trim(),
+        timerSec: r.timerSec,
+      }));
 
     setSaving(true);
     const result = await saveOwnRecipe({
