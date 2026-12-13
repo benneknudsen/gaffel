@@ -105,12 +105,21 @@ const HOUSEHOLD_NOT_FOUND = 'Husstanden blev ikke fundet.';
 const SAVE_FAILED = 'Opskriften kunne ikke gemmes. Prøv igen.';
 
 function trimmedSid(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  /* Cap client-supplied ids (#47): slice after trim, never reject — a
+     too-long id must not surface a user-facing error. */
+  return trimmed ? trimmed.slice(0, 200) : undefined;
 }
 
 function validateInput(input: OwnRecipeInput): {
   fieldErrors: OwnRecipeFieldErrors;
   form: Omit<OwnRecipeForm, 'id' | 'sourceId'> | null;
+  /* Whether minutes was actually sent (#47): undefined/null means "keep"
+     on update, while an explicit 0 means "set to 0". OwnRecipeForm.minutes
+     stays a number (create defaults it to 0), so the distinction rides
+     beside form instead of inside it. */
+  minutesProvided: boolean;
 } {
   const fieldErrors: OwnRecipeFieldErrors = {};
 
@@ -133,8 +142,9 @@ function validateInput(input: OwnRecipeInput): {
     servings = input.servings;
   }
 
+  const minutesProvided = input.minutes !== undefined && input.minutes !== null;
   let minutes = 0;
-  if (input.minutes !== undefined && input.minutes !== null) {
+  if (minutesProvided) {
     if (
       typeof input.minutes !== 'number' ||
       !Number.isInteger(input.minutes) ||
@@ -232,11 +242,12 @@ function validateInput(input: OwnRecipeInput): {
   }
 
   if (Object.keys(fieldErrors).length > 0) {
-    return { fieldErrors, form: null };
+    return { fieldErrors, form: null, minutesProvided };
   }
   return {
     fieldErrors,
     form: { name, servings, minutes, ingredients, steps },
+    minutesProvided,
   };
 }
 
@@ -266,7 +277,7 @@ export async function saveOwnRecipe(input: OwnRecipeInput): Promise<SaveOwnRecip
 
   /* Validate everything before touching the database: an invalid submit
      writes nothing. */
-  const { fieldErrors, form } = validateInput(input);
+  const { fieldErrors, form, minutesProvided } = validateInput(input);
   if (!form) {
     return { ok: false, fieldErrors };
   }
@@ -294,7 +305,14 @@ export async function saveOwnRecipe(input: OwnRecipeInput): Promise<SaveOwnRecip
       }
       const updated = scope.ownRecipes.update(
         existing.id,
-        formToUpdateRecipe({ ...form, id: existing.id, sourceId: existing.source_id }, existing),
+        formToUpdateRecipe(
+          { ...form, id: existing.id, sourceId: existing.source_id },
+          existing,
+          /* Only patch minutes when the input actually carried it (#47):
+             an omitted minutes keeps the stored duration, explicit 0
+             still writes 0. The create path below keeps the 0 default. */
+          { minutesProvided },
+        ),
       );
       return { ok: true, recipe: rowToForm(updated) };
     }

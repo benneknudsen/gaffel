@@ -980,3 +980,131 @@ describe('delete and unknown household', () => {
     if (!removed.ok) expect(removed.fieldErrors.household).toBeTruthy();
   });
 });
+
+describe('issue #47: partial update keeps stored minutes, sid capped at 200', () => {
+  it('criterion 1: update without minutes keeps the stored minutes 45', async () => {
+    migrate();
+    const household = createHousehold('Issue47-minutes-husstanden');
+
+    const created = await saveOwnRecipe(validInput({ minutes: 45 }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error('expected ok');
+    const recipeId = created.recipe.id as string;
+
+    /* A client that omits minutes entirely: "keep", never "reset to 0". */
+    const update = validInput({ id: recipeId });
+    delete update.minutes;
+    const edited = await saveOwnRecipe(update);
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) throw new Error('expected ok');
+
+    const row = withHousehold(household.id).ownRecipes.getById(recipeId);
+    expect(row?.minutes).toBe(45);
+    expect(edited.recipe.minutes).toBe(45);
+  });
+
+  it('criterion 2: explicit minutes 0 on update writes 0', async () => {
+    migrate();
+    const household = createHousehold('Issue47-minutes-nul-husstanden');
+
+    const created = await saveOwnRecipe(validInput({ minutes: 45 }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error('expected ok');
+    const recipeId = created.recipe.id as string;
+
+    const edited = await saveOwnRecipe(validInput({ id: recipeId, minutes: 0 }));
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) throw new Error('expected ok');
+
+    const row = withHousehold(household.id).ownRecipes.getById(recipeId);
+    expect(row?.minutes).toBe(0);
+    expect(edited.recipe.minutes).toBe(0);
+  });
+
+  it('criterion 3: create without minutes defaults to 0', async () => {
+    migrate();
+    const household = createHousehold('Issue47-opret-husstanden');
+
+    const input = validInput();
+    delete input.minutes;
+    const created = await saveOwnRecipe(input);
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error('expected ok');
+
+    const row = withHousehold(household.id).ownRecipes.getById(created.recipe.id as string);
+    expect(row?.minutes).toBe(0);
+    expect(created.recipe.minutes).toBe(0);
+  });
+
+  it('criterion 4: a sid of 300 chars is stored capped at 200', async () => {
+    migrate();
+    const household = createHousehold('Issue47-sid-husstanden');
+    const longSid = 'x'.repeat(300);
+
+    const created = await saveOwnRecipe(
+      validInput({
+        ingredients: [
+          { sid: longSid, name: 'Pasta', qty: 400, unit: 'g', allergenStatus: 'fri' },
+        ],
+        steps: [{ sid: longSid, title: 'Kog', description: 'Kog pastaen efter pakken.' }],
+      }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error('expected ok');
+
+    const row = withHousehold(household.id).ownRecipes.getById(created.recipe.id as string);
+    expect(row).not.toBeNull();
+    const form = rowToForm(row as NonNullable<typeof row>);
+    expect(form.ingredients[0].sid).toHaveLength(200);
+    expect(form.ingredients[0].sid).toBe(longSid.slice(0, 200));
+    expect(form.steps[0].sid).toHaveLength(200);
+    expect(form.steps[0].sid).toBe(longSid.slice(0, 200));
+
+    /* The cap applies to what was actually persisted, not just the read. */
+    const rawIngredients = JSON.parse(row?.ingredients_json as string);
+    expect(rawIngredients[0].sid).toHaveLength(200);
+  });
+
+  it('criterion 5: a sid of exactly 200 chars is stored unchanged', async () => {
+    migrate();
+    const household = createHousehold('Issue47-sid-200-husstanden');
+    const exactSid = 'y'.repeat(200);
+
+    const created = await saveOwnRecipe(
+      validInput({
+        ingredients: [
+          { sid: exactSid, name: 'Pasta', qty: 400, unit: 'g', allergenStatus: 'fri' },
+        ],
+        steps: [{ sid: exactSid, title: 'Kog', description: 'Kog pastaen efter pakken.' }],
+      }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error('expected ok');
+
+    const row = withHousehold(household.id).ownRecipes.getById(created.recipe.id as string);
+    const form = rowToForm(row as NonNullable<typeof row>);
+    expect(form.ingredients[0].sid).toBe(exactSid);
+    expect(form.steps[0].sid).toBe(exactSid);
+  });
+
+  it('criterion 6: minutes 601 on update fails and leaves the row unchanged', async () => {
+    migrate();
+    const household = createHousehold('Issue47-minutes-601-husstanden');
+
+    const created = await saveOwnRecipe(validInput({ minutes: 45 }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error('expected ok');
+    const recipeId = created.recipe.id as string;
+
+    const invalid = await saveOwnRecipe(
+      validInput({ id: recipeId, minutes: 601, name: 'Må ikke gemmes' }),
+    );
+    expect(invalid.ok).toBe(false);
+    if (invalid.ok) throw new Error('expected failure');
+    expect(invalid.fieldErrors.minutes).toBeTruthy();
+
+    const row = withHousehold(household.id).ownRecipes.getById(recipeId);
+    expect(row?.minutes).toBe(45);
+    expect(row?.name).toBe('Min egen pastagryde');
+  });
+});
