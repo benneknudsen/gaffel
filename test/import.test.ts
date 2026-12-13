@@ -1567,3 +1567,67 @@ describe('round 9, fund 1: slettet tilbud genoplives ikke af /import', () => {
     expect(scope.offers.listTombstones()).toEqual([]);
   });
 });
+
+/* ───────── Issue #50, criterion 2: no dead "overskriv" reference in the import texts ───────── */
+
+describe('issue #50: import texts never refer to a non-existent "overskriv"', () => {
+  it('neither import file contains "overskriv", and the tombstone-skip message still explains why it was skipped', () => {
+    const component = fs
+      .readFileSync(path.join(process.cwd(), 'components', 'import-browserstate.tsx'), 'utf8')
+      .toLowerCase();
+    const browserstate = fs
+      .readFileSync(path.join(process.cwd(), 'lib', 'import', 'browserstate.ts'), 'utf8')
+      .toLowerCase();
+    expect(component).not.toContain('overskriv');
+    expect(browserstate).not.toContain('overskriv');
+
+    /* The user-facing tombstone-skip message itself: it must still say
+       that the post was skipped because the household deleted it. */
+    const { scope } = scopeFor('I50-tekst-husstand');
+    const saved = scope.offers.upsert({
+      store: 'lidl',
+      item_key: 'kylling',
+      label: 'Hel kylling',
+      price_ore: 3995,
+      valid_from: '2026-12-14',
+      valid_to: '2026-12-20',
+      imported_at: '2026-12-13T09:00:00.000Z',
+      source: 'json',
+      source_id: 'i50-kylling',
+      provenance: 'user-imported',
+      raw_json: null,
+    });
+    expect(scope.offers.remove(saved.id)).toBe(true);
+    expect(scope.offers.listTombstones()).toHaveLength(1);
+
+    const post = {
+      store: 'lidl',
+      itemKey: 'kylling',
+      label: 'Hel kylling',
+      priceOre: 3995,
+      validFrom: '2026-12-14',
+      validTo: '2026-12-20',
+      importedAt: '2026-12-13T09:00:00.000Z',
+      source: 'json',
+      sourceId: 'i50-kylling',
+      provenance: 'user-imported',
+    };
+    const result = commit(
+      scope,
+      {
+        'gaffel-uge-46-v1': JSON.stringify({
+          ...week46,
+          offers: { lidl: { live: true, day: '', count: 1, items: [post] } },
+        }),
+      },
+      { now: NOW_2026 },
+    );
+    expect(result.offersSkipped).toBe(1);
+    expect(result.skippedPreExisting).toHaveLength(1);
+    const message = result.skippedPreExisting[0].message;
+    expect(message).toContain('blev sprunget over');
+    expect(message).toContain('har slettet det');
+    expect(message.toLowerCase()).not.toContain('overskriv');
+    expect(scope.offers.list()).toEqual([]);
+  });
+});

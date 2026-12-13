@@ -2531,3 +2531,41 @@ describe('round 9, fund 1: backfill genopliver ikke et slettet tilbud', () => {
     expect(scope.offers.list()).toEqual([]);
   });
 });
+
+/* ───────── Issue #50, criterion 1: upsert + tombstone clearing is atomic ───────── */
+
+describe('issue #50: upsertOffer is atomic (upsert + tombstone DELETE in one transaction)', () => {
+  it('a failing tombstone DELETE rolls the upsert back: the call throws and no offers row remains', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Atomar-upsert-husstand');
+    const scope = withHousehold(household.id);
+
+    const first = scope.offers.upsert(makeNewOffer());
+    /* Deleting through the repository writes the tombstone for this
+       identity (and removes the row), so the identity below is a fresh
+       insert when it is upserted again. */
+    expect(scope.offers.remove(first.id)).toBe(true);
+    expect(scope.offers.listTombstones()).toHaveLength(1);
+    expect(scope.offers.list()).toEqual([]);
+
+    /* Break the second statement of upsertOffer mid-test: without a
+       shared transaction the upsert would land and only the tombstone
+       DELETE would throw, leaving the row standing next to its
+       (now unreachable) tombstone. */
+    getDb().$client.exec('DROP TABLE offers_tombstones');
+
+    expect(() => scope.offers.upsert(makeNewOffer())).toThrow();
+    expect(
+      scope.offers
+        .list()
+        .filter(
+          (r) =>
+            r.store === 'lidl' &&
+            r.item_key === 'kylling' &&
+            r.valid_from === '2026-12-14' &&
+            r.valid_to === '2026-12-20',
+        ),
+    ).toEqual([]);
+    expect(scope.offers.list()).toEqual([]);
+  });
+});

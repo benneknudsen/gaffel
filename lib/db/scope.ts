@@ -672,45 +672,50 @@ export function withHousehold(householdId: string) {
     const labelCarried =
       (input as unknown as Record<string, unknown>).label !== undefined &&
       data.label !== data.item_key;
-    offerUpsertStatement ??= db.$client.prepare(OFFER_UPSERT_SQL);
-    const row = offerUpsertStatement.get({
-      id: randomUUID(),
-      household_id: householdId,
-      store: data.store,
-      item_key: data.item_key,
-      /* Insert path (fund 4): a post that carried no label is stored under
-         its item key, exactly as validateImport always defaulted it. On
-         conflict @label_carried decides in SQL (see OFFER_UPSERT_SQL). */
-      label: data.label || data.item_key,
-      label_carried: labelCarried ? 1 : 0,
-      price_ore: data.price_ore,
-      valid_from: data.valid_from,
-      valid_to: data.valid_to,
-      imported_at: data.imported_at,
-      source: data.source,
-      source_id: data.source_id,
-      provenance: data.provenance,
-      raw_json: data.raw_json,
-      created_at: stamp,
-      updated_at: stamp,
-    }) as OfferRecord;
-    /* Fund 1 housekeeping: a successful write is an explicit (re-)entry of
-       this identity, so any user-deletion tombstone for it is cleared.
-       Snapshot imports that must NOT resurrect never reach this statement
-       (the replay guard blocks tombstoned identities unless overwrite);
-       direct/manual upserts deliberately clear the tombstone. */
-    db.delete(offersTombstones)
-      .where(
-        and(
-          eq(offersTombstones.household_id, householdId),
-          eq(offersTombstones.store, data.store),
-          eq(offersTombstones.item_key, data.item_key),
-          eq(offersTombstones.valid_from, data.valid_from),
-          eq(offersTombstones.valid_to, data.valid_to),
-        ),
-      )
-      .run();
-    return row;
+    const upsertStatement = (offerUpsertStatement ??= db.$client.prepare(OFFER_UPSERT_SQL));
+    /* Issue #50: the upsert and the tombstone clearing below are ONE
+       transaction (the removeOffer pattern), so a failure in either
+       rolls both back — never a row standing next to its tombstone. */
+    return db.$client.transaction((): OfferRecord => {
+      const row = upsertStatement.get({
+        id: randomUUID(),
+        household_id: householdId,
+        store: data.store,
+        item_key: data.item_key,
+        /* Insert path (fund 4): a post that carried no label is stored under
+           its item key, exactly as validateImport always defaulted it. On
+           conflict @label_carried decides in SQL (see OFFER_UPSERT_SQL). */
+        label: data.label || data.item_key,
+        label_carried: labelCarried ? 1 : 0,
+        price_ore: data.price_ore,
+        valid_from: data.valid_from,
+        valid_to: data.valid_to,
+        imported_at: data.imported_at,
+        source: data.source,
+        source_id: data.source_id,
+        provenance: data.provenance,
+        raw_json: data.raw_json,
+        created_at: stamp,
+        updated_at: stamp,
+      }) as OfferRecord;
+      /* Fund 1 housekeeping: a successful write is an explicit (re-)entry of
+         this identity, so any user-deletion tombstone for it is cleared.
+         Snapshot imports that must NOT resurrect never reach this statement
+         (the replay guard blocks tombstoned identities unless overwrite);
+         direct/manual upserts deliberately clear the tombstone. */
+      db.delete(offersTombstones)
+        .where(
+          and(
+            eq(offersTombstones.household_id, householdId),
+            eq(offersTombstones.store, data.store),
+            eq(offersTombstones.item_key, data.item_key),
+            eq(offersTombstones.valid_from, data.valid_from),
+            eq(offersTombstones.valid_to, data.valid_to),
+          ),
+        )
+        .run();
+      return row;
+    })();
   }
 
   // User-deleted identities for this household (#25 round 9, fund 1): the

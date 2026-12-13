@@ -110,6 +110,73 @@ describe('migrations', () => {
     }
   });
 
+  it('issue #50: a version applied by another process mid-run is reported skipped, not re-executed', () => {
+    // Deterministic stand-in for two concurrent processes: a temp copy of
+    // the real migrations plus two fixture files. The first fixture
+    // registers the second fixture's version in _migrations and creates
+    // the table the second would create — exactly the state a winning
+    // concurrent process leaves behind. The snapshot migrate() takes at
+    // run start cannot see that version; only the check repeated inside
+    // the second file's immediate transaction can. Without it the second
+    // file throws "table fixture_second already exists". Fixtures live in
+    // the temp copy only, never in the repo's db/migrations/ (same chdir
+    // pattern as the rollback test above).
+    const originalCwd = process.cwd();
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gaffel-migrations-race-test-'));
+    try {
+      const tempMigrations = path.join(tempRoot, 'db', 'migrations');
+      fs.mkdirSync(tempMigrations, { recursive: true });
+      const realMigrations = path.join(originalCwd, 'db', 'migrations');
+      for (const file of fs
+        .readdirSync(realMigrations)
+        .filter((f) => f.endsWith('.sql'))) {
+        fs.copyFileSync(
+          path.join(realMigrations, file),
+          path.join(tempMigrations, file),
+        );
+      }
+      fs.writeFileSync(
+        path.join(tempMigrations, '0004-fixture-first.sql'),
+        'CREATE TABLE fixture_first (id TEXT);\n' +
+          'CREATE TABLE fixture_second (id TEXT);\n' +
+          "INSERT INTO _migrations (version, applied_at) VALUES ('0005-fixture-second', '2026-12-13T00:00:00.000Z');\n",
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tempMigrations, '0005-fixture-second.sql'),
+        'CREATE TABLE fixture_second (id TEXT);\n',
+        'utf8',
+      );
+      process.chdir(tempRoot);
+      const result = migrate();
+      expect(result.applied).toEqual([
+        '0001-init',
+        '0002-offers',
+        '0003-offer-tombstones',
+        '0004-fixture-first',
+      ]);
+      expect(result.skipped).toContain('0005-fixture-second');
+      expect(result.skipped).not.toContain('0004-fixture-first');
+
+      const sqlite = getDb().$client;
+      for (const table of ['fixture_first', 'fixture_second']) {
+        const row = sqlite
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+          )
+          .get(table);
+        expect(row, `table ${table}`).toBeTruthy();
+      }
+      const versionRow = sqlite
+        .prepare('SELECT version FROM _migrations WHERE version = ?')
+        .get('0005-fixture-second');
+      expect(versionRow).toBeTruthy();
+    } finally {
+      process.chdir(originalCwd);
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it('has no schema drift: PRAGMA table_info matches Object.keys(schema.<table>) for all seven tables', () => {
     migrate();
     const sqlite = getDb().$client;

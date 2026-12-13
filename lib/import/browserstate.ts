@@ -1001,8 +1001,9 @@ export function commit(
   /* One informational tombstone skip (#25 round 9, fund 1): the household
      deleted this identity through /tilbud before the import, so the post
      is skipped — counted in offersSkipped, warned and listed in
-     skippedPreExisting with a message naming the deletion (and the
-     overwrite way back), never an error. */
+     skippedPreExisting with a message naming the deletion, never an
+     error. Issue #50: /import has no control that could reintroduce it,
+     so the message must not promise one. */
   const recordSkippedTombstoned = (
     weekKey: string,
     weekLabel: string,
@@ -1017,7 +1018,7 @@ export function commit(
       key: weekKey,
       message:
         `Tilbuddet ${identity} i "${weekKey}" blev sprunget over, ` +
-        `fordi husstanden har slettet det. Brug "overskriv", hvis tilbuddet skal genindføres.`,
+        `fordi husstanden har slettet det, og importen genindfører ikke slettede tilbud automatisk.`,
     });
   };
 
