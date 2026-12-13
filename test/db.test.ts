@@ -59,14 +59,33 @@ describe('migrations', () => {
   });
 
   it('rolls a failing migration back completely (no partial table, no version row)', () => {
-    migrate();
-    const badFile = path.join(process.cwd(), 'db', 'migrations', '0002-delvis.sql');
-    fs.writeFileSync(
-      badFile,
-      'CREATE TABLE ok (id TEXT);\nSELECT * FROM findes_ikke;\n',
-      'utf8',
-    );
+    // migrate() has no directory parameter: it resolves db/migrations from
+    // process.cwd() (lib/db/migrate.ts). Run this test from a temp copy of
+    // the real migrations so the failing migration is never written into
+    // the repo's db/migrations/, where parallel test files listing that
+    // directory would race it (issue #44). Vitest's default forks pool
+    // gives this file its own process, so chdir/restore here stays local.
+    const originalCwd = process.cwd();
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gaffel-migrations-test-'));
     try {
+      const tempMigrations = path.join(tempRoot, 'db', 'migrations');
+      fs.mkdirSync(tempMigrations, { recursive: true });
+      const realMigrations = path.join(originalCwd, 'db', 'migrations');
+      for (const file of fs
+        .readdirSync(realMigrations)
+        .filter((f) => f.endsWith('.sql'))) {
+        fs.copyFileSync(
+          path.join(realMigrations, file),
+          path.join(tempMigrations, file),
+        );
+      }
+      process.chdir(tempRoot);
+      migrate();
+      fs.writeFileSync(
+        path.join(tempMigrations, '0002-delvis.sql'),
+        'CREATE TABLE ok (id TEXT);\nSELECT * FROM findes_ikke;\n',
+        'utf8',
+      );
       expect(() => migrate()).toThrow();
       const sqlite = getDb().$client;
       const okTable = sqlite
@@ -80,7 +99,8 @@ describe('migrations', () => {
         .get('0002-delvis');
       expect(versionRow).toBeUndefined();
     } finally {
-      fs.rmSync(badFile, { force: true });
+      process.chdir(originalCwd);
+      fs.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 
