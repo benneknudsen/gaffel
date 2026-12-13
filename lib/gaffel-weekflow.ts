@@ -74,10 +74,13 @@ export function genToastFor(mode: PlanMode, planStats: { offers: number; total: 
   return head + ' · ' + planStats.offers + ' tilbudsmatcher · ' + fmt(planStats.total) + ' kr';
 }
 
+/* A Danish postal code is exactly four digits (#23: no 8600-only restriction). */
+export function isValidPostnummer(input: string): boolean {
+  return /^\d{4}$/.test((input ?? '').trim());
+}
+
 export function validateZip(zip: string): string {
-  const z = (zip || '').trim();
-  if (!/^\d{4}$/.test(z)) return 'Et dansk postnummer har fire cifre, fx 8600.';
-  if (z !== '8600') return 'Prototypen dækker kun 8600 Silkeborg — skriv 8600 for at fortsætte.';
+  if (!isValidPostnummer(zip)) return 'Et dansk postnummer har fire cifre, fx 8600.';
   return '';
 }
 
