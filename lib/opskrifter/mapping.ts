@@ -407,13 +407,21 @@ export function formToNewRecipe(form: OwnRecipeForm): NewOwnRecipe {
 export function formToUpdateRecipe(
   form: OwnRecipeForm,
   existing: OwnRecipeRecord,
+  /* minutesProvided (#47): false means the caller never sent minutes, so
+     the stored duration is kept — form.minutes (the create default 0) must
+     not reset it. An explicit 0 arrives as minutesProvided true and still
+     writes 0. Omitting the option keeps the plain changed-value compare
+     for direct form callers. */
+  options?: { minutesProvided?: boolean },
 ): UpdateOwnRecipe {
   const patch: UpdateOwnRecipe = {};
   const existingForm = rowToForm(existing);
 
   if (form.name !== existing.name) patch.name = form.name;
   if (form.servings !== existing.servings) patch.servings = form.servings;
-  if (form.minutes !== existing.minutes) patch.minutes = form.minutes;
+  if (options?.minutesProvided !== false && form.minutes !== existing.minutes) {
+    patch.minutes = form.minutes;
+  }
 
   /* Raw stored entries keyed by the sid rowToForm assigned them: stored
      sids verbatim, or the deterministic legacy sid for a sid-less entry.
