@@ -12,6 +12,7 @@ import { isOfferStore, isValidPriceOre } from '../tilbud/model';
 import { getDb } from './client';
 import {
   offers,
+  offersTombstones,
   ownRecipes,
   setups,
   weekItems,
@@ -22,6 +23,7 @@ import {
   type NewWeek,
   type NewWeekItem,
   type OfferRecord,
+  type OfferTombstoneRecord,
   type OwnRecipeRecord,
   type SetupRecord,
   type UpdateOwnRecipe,
@@ -81,27 +83,76 @@ function isCalendarDateString(value: string): boolean {
   );
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+/* The raw_json merge inside OFFER_UPSERT_SQL (#25 round 9, fund 5): the
+   same key-wise shallow merge the old JS mergeRawJson did, expressed in
+   SQL so the whole upsert is ONE statement. When both sides are JSON
+   objects, the incoming keys land on top of the existing ones (last/new
+   wins per key, keys present on only one side survive, including explicit
+   nulls — json_patch would DELETE null-valued keys, so entries are rebuilt
+   from json_each with their JSON types preserved: true/false/null as
+   literals, text via json_quote, numbers via CAST, objects/arrays as their
+   JSON text). A missing side wins nothing; when either side is not valid
+   JSON-object text the incoming text replaces the old one. */
+const RAW_JSON_MERGE_SQL = `CASE
+  WHEN excluded.raw_json IS NULL THEN offers.raw_json
+  WHEN offers.raw_json IS NULL THEN excluded.raw_json
+  WHEN json_valid(offers.raw_json) AND json_valid(excluded.raw_json)
+       AND json_type(offers.raw_json) = 'object' AND json_type(excluded.raw_json) = 'object'
+  THEN COALESCE((
+    WITH entries(part, ord, mk, mv) AS (
+      SELECT 0, id, key,
+             CASE type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'null' THEN 'null'
+                       WHEN 'text' THEN json_quote(value)
+                       WHEN 'object' THEN value WHEN 'array' THEN value
+                       ELSE CAST(value AS TEXT) END
+      FROM json_each(offers.raw_json)
+      UNION ALL
+      SELECT 1, id, key,
+             CASE type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'null' THEN 'null'
+                       WHEN 'text' THEN json_quote(value)
+                       WHEN 'object' THEN value WHEN 'array' THEN value
+                       ELSE CAST(value AS TEXT) END
+      FROM json_each(excluded.raw_json)
+    )
+    SELECT '{' || COALESCE(group_concat(json_quote(mk) || ':' || mv, ','), '') || '}'
+    FROM entries e
+    WHERE NOT EXISTS (
+      SELECT 1 FROM entries e2 WHERE e2.mk = e.mk
+        AND (e2.part > e.part OR (e2.part = e.part AND e2.ord > e.ord))
+    )
+  ), '{}')
+  ELSE excluded.raw_json
+END`;
 
-/* Merge two raw_json texts key-wise: new keys land on top of old ones, no
-   key present before is lost. A missing side wins nothing; when either
-   side is not a JSON object the incoming text replaces the old one. */
-function mergeRawJson(existing: string | null, incoming: string | null): string | null {
-  if (incoming === null) return existing;
-  if (existing === null) return incoming;
-  try {
-    const oldParsed: unknown = JSON.parse(existing);
-    const newParsed: unknown = JSON.parse(incoming);
-    if (isPlainRecord(oldParsed) && isPlainRecord(newParsed)) {
-      return JSON.stringify({ ...oldParsed, ...newParsed });
-    }
-  } catch {
-    /* Not (both) JSON objects: the incoming raw_json wins as-is. */
-  }
-  return incoming;
-}
+/* One-statement upsert on the identity unique index (#25 round 9, fund 5):
+   no find-then-insert, so two simultaneous upserts cannot hit the unique
+   index — the loser takes the DO UPDATE branch instead. Merge rules are
+   enforced in SQL: price is COALESCE(incoming, existing) so a priceless
+   re-import keeps the known price, imported_at is the existing row's,
+   an existing user-entered source/provenance is never restamped (the
+   existing pair wins as a whole, keeping source/provenance consistent),
+   source_id follows a non-empty incoming value, label follows the
+   incoming row only when @label_carried (computed in JS from the raw
+   input: a carried label that is not the item-key default), and raw_json
+   shallow-merges via RAW_JSON_MERGE_SQL. Identity, id and created_at are
+   untouched on conflict. RETURNING yields the stored row. */
+const OFFER_UPSERT_SQL = `
+INSERT INTO offers (id, household_id, store, item_key, label, price_ore,
+  valid_from, valid_to, imported_at, source, source_id, provenance,
+  raw_json, created_at, updated_at)
+VALUES (@id, @household_id, @store, @item_key, @label, @price_ore,
+  @valid_from, @valid_to, @imported_at, @source, @source_id, @provenance,
+  @raw_json, @created_at, @updated_at)
+ON CONFLICT (household_id, store, item_key, valid_from, valid_to) DO UPDATE SET
+  label = CASE WHEN @label_carried THEN excluded.label ELSE offers.label END,
+  price_ore = COALESCE(excluded.price_ore, offers.price_ore),
+  imported_at = offers.imported_at,
+  source = CASE WHEN offers.provenance = 'user-entered' THEN offers.source ELSE excluded.source END,
+  source_id = COALESCE(NULLIF(excluded.source_id, ''), offers.source_id),
+  provenance = CASE WHEN offers.provenance = 'user-entered' THEN offers.provenance ELSE excluded.provenance END,
+  raw_json = ${RAW_JSON_MERGE_SQL},
+  updated_at = excluded.updated_at
+RETURNING *`;
 
 /* The repository enforces the same invariants validateImport does (issue
    #25 round 9): a row that could not arrive through the import validation
@@ -283,6 +334,12 @@ export function withHousehold(householdId: string) {
 
   function createWeek(input: NewWeek): WeekRecord {
     const stamp = now();
+    /* Fund 4: the dead weeks.offers column is never writable — the field
+       is gone from NewWeek and stripped here too, so even a runtime
+       caller smuggling it in (a cast, plain JS) stores '{}'. */
+    const { offers: _strippedOffers, ...weekInput } = input as NewWeek & {
+      offers?: unknown;
+    };
     const row: WeekRecord = {
       status: 'new',
       days: '[]',
@@ -290,7 +347,7 @@ export function withHousehold(householdId: string) {
       store: 'lidl',
       news: '',
       offers: '{}',
-      ...input,
+      ...weekInput,
       id: randomUUID(),
       household_id: householdId,
       created_at: stamp,
@@ -305,8 +362,13 @@ export function withHousehold(householdId: string) {
     if (!existing) {
       throw new Error(`Week not found: ${id}`);
     }
+    /* Fund 4, as in createWeek: strip a smuggled `offers` so an update can
+       never write the dead column. */
+    const { offers: _strippedOffers, ...weekPatch } = patch as UpdateWeek & {
+      offers?: unknown;
+    };
     db.update(weeks)
-      .set({ ...patch, household_id: householdId, updated_at: now() })
+      .set({ ...weekPatch, household_id: householdId, updated_at: now() })
       .where(and(eq(weeks.id, id), eq(weeks.household_id, householdId)))
       .run();
     return db
@@ -577,30 +639,11 @@ export function withHousehold(householdId: string) {
       .all();
   }
 
-  function findOfferByIdentity(
-    store: string,
-    itemKey: string,
-    validFrom: string,
-    validTo: string,
-  ): OfferRecord | null {
-    const row = db
-      .select()
-      .from(offers)
-      .where(
-        and(
-          eq(offers.household_id, householdId),
-          eq(offers.store, store),
-          eq(offers.item_key, itemKey),
-          eq(offers.valid_from, validFrom),
-          eq(offers.valid_to, validTo),
-        ),
-      )
-      .get();
-    return row ?? null;
-  }
-
   // Upsert on the identity (household, store, item_key, valid_from,
-  // valid_to). Input is validated first (validateOfferData: known store,
+  // valid_to) as ONE INSERT ... ON CONFLICT DO UPDATE statement (#25
+  // round 9, fund 5; OFFER_UPSERT_SQL above) — no find-then-insert, so
+  // simultaneous upserts cannot collide on the identity unique index.
+  // Input is validated first (validateOfferData: known store,
   // non-empty label/item_key, null-or-positive-integer price, sane dates,
   // known source/provenance — errors name the field), so schema invariants
   // hold for direct repository writes too. On conflict the merge is
@@ -615,6 +658,9 @@ export function withHousehold(householdId: string) {
   // one equal to the item key, which is how a missing label used to arrive
   // defaulted — keeps the existing label, so a priceless later post never
   // degrades 'Hel kylling, økologisk' to 'kylling'.
+  /* Prepared lazily per scope: the one upsert statement (fund 5). */
+  let offerUpsertStatement: ReturnType<typeof db.$client.prepare> | undefined;
+
   function upsertOffer(input: NewOffer): OfferRecord {
     const data = normalizeOfferInput(input);
     validateOfferData(input, data);
@@ -626,50 +672,72 @@ export function withHousehold(householdId: string) {
     const labelCarried =
       (input as unknown as Record<string, unknown>).label !== undefined &&
       data.label !== data.item_key;
-    const existing = findOfferByIdentity(
-      data.store,
-      data.item_key,
-      data.valid_from,
-      data.valid_to,
-    );
-    if (existing) {
-      const keepManual = existing.provenance === 'user-entered';
-      db.update(offers)
-        .set({
-          label: labelCarried ? data.label : existing.label,
-          price_ore: data.price_ore ?? existing.price_ore,
-          imported_at: existing.imported_at,
-          source: keepManual ? existing.source : data.source,
-          source_id: data.source_id || existing.source_id,
-          provenance: keepManual ? existing.provenance : data.provenance,
-          raw_json: mergeRawJson(existing.raw_json, data.raw_json),
-          updated_at: stamp,
-        })
-        .where(and(eq(offers.id, existing.id), eq(offers.household_id, householdId)))
-        .run();
-      return db
-        .select()
-        .from(offers)
-        .where(and(eq(offers.id, existing.id), eq(offers.household_id, householdId)))
-        .get() as OfferRecord;
-    }
-    const row: OfferRecord = {
-      ...data,
-      /* Insert path (fund 4): a post that carried no label is stored under
-         its item key, exactly as validateImport always defaulted it. */
-      label: data.label || data.item_key,
+    offerUpsertStatement ??= db.$client.prepare(OFFER_UPSERT_SQL);
+    const row = offerUpsertStatement.get({
       id: randomUUID(),
       household_id: householdId,
+      store: data.store,
+      item_key: data.item_key,
+      /* Insert path (fund 4): a post that carried no label is stored under
+         its item key, exactly as validateImport always defaulted it. On
+         conflict @label_carried decides in SQL (see OFFER_UPSERT_SQL). */
+      label: data.label || data.item_key,
+      label_carried: labelCarried ? 1 : 0,
+      price_ore: data.price_ore,
+      valid_from: data.valid_from,
+      valid_to: data.valid_to,
+      imported_at: data.imported_at,
+      source: data.source,
+      source_id: data.source_id,
+      provenance: data.provenance,
+      raw_json: data.raw_json,
       created_at: stamp,
       updated_at: stamp,
-    };
-    db.insert(offers).values(row).run();
+    }) as OfferRecord;
+    /* Fund 1 housekeeping: a successful write is an explicit (re-)entry of
+       this identity, so any user-deletion tombstone for it is cleared.
+       Snapshot imports that must NOT resurrect never reach this statement
+       (the replay guard blocks tombstoned identities unless overwrite);
+       direct/manual upserts deliberately clear the tombstone. */
+    db.delete(offersTombstones)
+      .where(
+        and(
+          eq(offersTombstones.household_id, householdId),
+          eq(offersTombstones.store, data.store),
+          eq(offersTombstones.item_key, data.item_key),
+          eq(offersTombstones.valid_from, data.valid_from),
+          eq(offersTombstones.valid_to, data.valid_to),
+        ),
+      )
+      .run();
     return row;
+  }
+
+  // User-deleted identities for this household (#25 round 9, fund 1): the
+  // replay guard snapshots these at import start. Ordered deterministically
+  // (store, item_key, validity) like listOffers.
+  function listOfferTombstones(): OfferTombstoneRecord[] {
+    return db
+      .select()
+      .from(offersTombstones)
+      .where(eq(offersTombstones.household_id, householdId))
+      .orderBy(
+        asc(offersTombstones.store),
+        asc(offersTombstones.item_key),
+        asc(offersTombstones.valid_from),
+        asc(offersTombstones.valid_to),
+      )
+      .all();
   }
 
   // Household-scoped hard delete by row id: true when a row was deleted,
   // false when no such row exists, OwnershipError on a foreign household's
-  // row (same convention as weeks.remove / ownRecipes.remove).
+  // row (same convention as weeks.remove / ownRecipes.remove). A successful
+  // delete also persists a tombstone for the row's identity (#25 round 9,
+  // fund 1) in the same transaction, so a later snapshot re-import cannot
+  // resurrect the offer the household deleted through /tilbud — the replay
+  // guard blocks tombstoned identities unless overwrite was requested. A
+  // failed/absent delete writes no tombstone.
   function removeOffer(id: string): boolean {
     const scopedRow = db
       .select()
@@ -679,18 +747,48 @@ export function withHousehold(householdId: string) {
     const unscopedRow = scopedRow
       ? undefined
       : db.select().from(offers).where(eq(offers.id, id)).get();
-    if (!fetchOwned(scopedRow, unscopedRow)) return false;
-    const result = db
-      .delete(offers)
-      .where(and(eq(offers.id, id), eq(offers.household_id, householdId)))
-      .run();
-    return result.changes > 0;
+    const owned = fetchOwned(scopedRow, unscopedRow);
+    if (!owned) return false;
+    const stamp = now();
+    const deleted = db.$client
+      .transaction((): boolean => {
+        const result = db
+          .delete(offers)
+          .where(and(eq(offers.id, id), eq(offers.household_id, householdId)))
+          .run();
+        if (result.changes === 0) return false;
+        /* One statement, upserting on the tombstone identity unique
+           index; re-deleting the same identity refreshes removed_at. */
+        db.$client
+          .prepare(
+            `INSERT INTO offers_tombstones
+               (household_id, store, item_key, valid_from, valid_to, removed_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (household_id, store, item_key, valid_from, valid_to)
+             DO UPDATE SET removed_at = excluded.removed_at`,
+          )
+          .run(
+            householdId,
+            owned.store,
+            owned.item_key,
+            owned.valid_from,
+            owned.valid_to,
+            stamp,
+          );
+        return true;
+      })();
+    return deleted;
   }
 
   // Household-scoped hard delete by offer identity (the browser-state
   // import applies removedIdentities tombstones through this, #25 round 4
   // fund 1): true when a row was deleted, false when no row carries that
-  // identity in this household.
+  // identity in this household. Deliberately does NOT write a persistent
+  // tombstone (#25 round 9, fund 1): a snapshot tombstone is re-applied by
+  // every replay of the same snapshot, and a later week in the same replay
+  // may restore the identity — persisting it here would break that
+  // restore. Persistent tombstones are written only by the user-facing
+  // remove() above.
   function removeOfferByIdentity(
     store: string,
     itemKey: string,
@@ -751,6 +849,7 @@ export function withHousehold(householdId: string) {
     offers: {
       list: listOffers,
       listValid: listValidOffers,
+      listTombstones: listOfferTombstones,
       upsert: upsertOffer,
       remove: removeOffer,
       removeByIdentity: removeOfferByIdentity,

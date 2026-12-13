@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { removeOffer } from '../app/tilbud/actions';
 import { createHousehold, getDb, migrate, withHousehold } from '../lib/db';
 import {
   BROWSER_KEY_MAPPING,
@@ -133,6 +135,25 @@ class FakeStorage implements StorageLike {
 function scopeFor(name = 'Import-husstanden') {
   const household = createHousehold(name);
   return { household, scope: withHousehold(household.id) };
+}
+
+/* Seed a pre-#25 legacy week row with a blob in the dead weeks.offers
+   column (weeks.create strips `offers` now, #25 round 9 fund 4), so the
+   backfill fixtures read exactly what a pre-offers-table database holds. */
+function seedLegacyWeek(
+  householdId: string,
+  year: number,
+  weekNumber: number,
+  offersBlob: string,
+): void {
+  const stamp = new Date().toISOString();
+  getDb()
+    .$client.prepare(
+      `INSERT INTO weeks (id, household_id, year, week_number, status, days,
+         stores, store, news, offers, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'new', '[]', '[]', 'lidl', '', ?, ?, ?)`,
+    )
+    .run(randomUUID(), householdId, year, weekNumber, offersBlob, stamp, stamp);
 }
 
 /* ───────── Acceptance #1: documented mapping + aktiv-uge ───────── */
@@ -575,7 +596,7 @@ describe('browser import maps week offers to offers rows, never weeks.offers (fu
   it('overwriting an existing week leaves its weeks.offers blob byte-identical', () => {
     const { scope } = scopeFor('Browser-overskriv-husstand');
     const originalBlob = JSON.stringify({ lidl: { live: true, day: 'man', count: 42 } });
-    scope.weeks.create({ year: 2026, week_number: 46, offers: originalBlob });
+    seedLegacyWeek(scope.householdId, 2026, 46, originalBlob);
 
     const result = commit(scope, snapshotWithOffers([offerKylling]), {
       now: NOW_2026,
@@ -618,11 +639,7 @@ describe('browser import and migrate() backfill give identical offer rows (fund 
 
     /* Path 1: the one-time backfill through migrate(). */
     const backfillSide = scopeFor('Ens-backfill-husstand');
-    backfillSide.scope.weeks.create({
-      year: 2026,
-      week_number: 46,
-      offers: JSON.stringify(weekOffers),
-    });
+    seedLegacyWeek(backfillSide.scope.householdId, 2026, 46, JSON.stringify(weekOffers));
     getDb()
       .$client.prepare("DELETE FROM _migrations WHERE version = 'backfill-offers-v1'")
       .run();
@@ -737,8 +754,8 @@ describe('browser import applies tombstones and replays weeks in (year, week) or
 
     /* Path 1: the one-time backfill through migrate(). */
     const backfillSide = scopeFor('Ordensfoelge-backfill-husstand');
-    backfillSide.scope.weeks.create({ year: 2026, week_number: 5, offers: JSON.stringify(blob5) });
-    backfillSide.scope.weeks.create({ year: 2026, week_number: 10, offers: JSON.stringify(blob10) });
+    seedLegacyWeek(backfillSide.scope.householdId, 2026, 5, JSON.stringify(blob5));
+    seedLegacyWeek(backfillSide.scope.householdId, 2026, 10, JSON.stringify(blob10));
     getDb()
       .$client.prepare("DELETE FROM _migrations WHERE version = 'backfill-offers-v1'")
       .run();
@@ -1059,7 +1076,7 @@ describe('round 5: /import and backfill give identical rows in three scenarios',
 
   it('fresh database: same rows', () => {
     const a = scopeFor('R5-ens-frisk-backfill');
-    a.scope.weeks.create({ year: 2026, week_number: 46, offers: blob });
+    seedLegacyWeek(a.scope.householdId, 2026, 46, blob);
     resetMarker();
     migrate();
     const b = scopeFor('R5-ens-frisk-browser');
@@ -1070,7 +1087,7 @@ describe('round 5: /import and backfill give identical rows in three scenarios',
 
   it('week already exists: same rows', () => {
     const a = scopeFor('R5-ens-uge-backfill');
-    a.scope.weeks.create({ year: 2026, week_number: 46, offers: blob });
+    seedLegacyWeek(a.scope.householdId, 2026, 46, blob);
     resetMarker();
     migrate();
     const b = scopeFor('R5-ens-uge-browser');
@@ -1096,7 +1113,7 @@ describe('round 5: /import and backfill give identical rows in three scenarios',
     } as const;
     const a = scopeFor('R5-ens-manuel-backfill');
     a.scope.offers.upsert({ ...manual });
-    a.scope.weeks.create({ year: 2026, week_number: 50, offers: tombstoneBlob });
+    seedLegacyWeek(a.scope.householdId, 2026, 50, tombstoneBlob);
     resetMarker();
     migrate();
     const b = scopeFor('R5-ens-manuel-browser');
@@ -1478,5 +1495,75 @@ describe('round 7, fund 3: overwrite: true also replaces offers; without it the 
     expect(allowed.offersRemoved).toBe(1);
     expect(allowed.offersSkipped).toBe(0);
     expect(scope.offers.list()).toEqual([]);
+  });
+});
+
+/* ───────── Round 9, fund 1: a user-deleted offer stays deleted on re-import ───────── */
+
+describe('round 9, fund 1: slettet tilbud genoplives ikke af /import', () => {
+  const post = {
+    store: 'lidl',
+    itemKey: 'kylling',
+    label: 'Hel kylling',
+    priceOre: 3995,
+    validFrom: '2026-12-14',
+    validTo: '2026-12-20',
+    importedAt: '2026-12-13T09:00:00.000Z',
+    source: 'json',
+    sourceId: 'r9-tombstone-kylling',
+    provenance: 'user-imported',
+  };
+  const snapshot = {
+    'gaffel-uge-46-v1': JSON.stringify({
+      ...week46,
+      offers: { lidl: { live: true, day: '', count: 1, items: [post] } },
+    }),
+  };
+
+  it('slet via /tilbud → re-import samme snapshot → 0 rækker; kun overwrite genindfører', async () => {
+    const { household, scope } = scopeFor('R9-tombstone-import-husstand');
+    const first = commit(scope, snapshot, { now: NOW_2026 });
+    expect(first.offersImported).toBe(1);
+    expect(scope.offers.list()).toHaveLength(1);
+
+    /* The household deletes the offer through /tilbud (the removeOffer
+       server action, which deletes via offers.remove). */
+    const removed = await removeOffer(household.id, {
+      store: 'lidl',
+      itemKey: 'kylling',
+      validFrom: '2026-12-14',
+      validTo: '2026-12-20',
+    });
+    expect(removed.ok).toBe(true);
+    expect(scope.offers.list()).toEqual([]);
+    /* The deletion is persisted as a tombstone, not just a missing row. */
+    expect(scope.offers.listTombstones()).toHaveLength(1);
+    expect(scope.offers.listTombstones()[0]).toMatchObject({
+      store: 'lidl',
+      item_key: 'kylling',
+      valid_from: '2026-12-14',
+      valid_to: '2026-12-20',
+    });
+
+    /* Preview already knows the tombstoned offer is not importable
+       (the week row exists too, so wouldImport is 0 overall). */
+    const p = preview(snapshot, { scope, now: NOW_2026 });
+    expect(p.wouldImport).toBe(0);
+    expect(p.existing).toBe(1); // only the week row; the offer is deleted, not existing
+
+    const second = commit(scope, snapshot, { now: NOW_2026 });
+    expect(second.offersImported).toBe(0);
+    expect(second.offersSkipped).toBe(1);
+    expect(second.errors).toEqual([]);
+    expect(second.skippedPreExisting).toHaveLength(1);
+    expect(second.skippedPreExisting[0].message).toContain('har slettet det');
+    expect(scope.offers.list()).toEqual([]);
+
+    /* Explicit overwrite is the way back — and it clears the tombstone. */
+    const allowed = commit(scope, snapshot, { now: NOW_2026, overwrite: true });
+    expect(allowed.offersImported).toBe(1);
+    expect(allowed.errors).toEqual([]);
+    expect(scope.offers.list()).toHaveLength(1);
+    expect(scope.offers.listTombstones()).toEqual([]);
   });
 });

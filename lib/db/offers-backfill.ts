@@ -13,7 +13,13 @@
 // tombstoned; a post (or tombstone) for a pre-existing identity is counted
 // in `skipped` and logged, so a user's price correction made through
 // /tilbud survives. The weeks.offers column is only read here, never
-// written; it is dead data after the backfill.
+// written; it is dead data after the backfill. The whole run — reads,
+// upserts and the marker write — executes in ONE sqlite.transaction
+// opened by backfillOffersFromWeeks itself (#25 round 9, fund 2), so a
+// direct call is atomic exactly like the migrate() path, and identities
+// the household deleted through /tilbud (offers_tombstones, fund 1) are
+// never resurrected by a replay: the shared guard snapshots the
+// tombstones at run start and skips such posts (logged in `skipped`).
 //
 // Semantics — the old read model, week by week in ascending order
 // (year, week_number), applied per week in this order:
@@ -73,6 +79,17 @@ export interface BackfillOffersResult {
 }
 
 export function backfillOffersFromWeeks(): BackfillOffersResult {
+  /* Fund 2 (#25 round 9): the transaction lives HERE, inside the exported
+     function, so a direct call is atomic too — not only the migrate()
+     path. A failure mid-run rolls back every upsert AND the marker write
+     at the end of the run, so no half-backfilled data is ever left behind
+     as "pre-existing" for the next run to skip. When migrate() already
+     holds a transaction, better-sqlite3 turns this into a savepoint. */
+  const sqlite = getDb().$client;
+  return sqlite.transaction(() => runBackfillOffersFromWeeks())();
+}
+
+function runBackfillOffersFromWeeks(): BackfillOffersResult {
   const sqlite = getDb().$client;
 
   /* Fund 6: a re-run after the marker exists is a no-op, however the first
@@ -128,6 +145,15 @@ export function backfillOffersFromWeeks(): BackfillOffersResult {
     if (outcome.status === 'skipped-pre-existing') {
       warnSkip(
         `[offers-backfill] skipped offer for pre-existing identity household=${householdId} ` +
+          `week=${weekLabel} identity=${outcome.identity}`,
+      );
+      return;
+    }
+    if (outcome.status === 'skipped-tombstoned') {
+      /* Fund 1 (#25 round 9): the household deleted this identity through
+         /tilbud; a backfill replay must not resurrect it. */
+      warnSkip(
+        `[offers-backfill] skipped offer for user-deleted (tombstoned) identity household=${householdId} ` +
           `week=${weekLabel} identity=${outcome.identity}`,
       );
       return;

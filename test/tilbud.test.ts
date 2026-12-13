@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,6 +108,27 @@ function seedOfferRecord(householdId: string, offer: Offer): void {
 
 function listOffers(householdId: string): Offer[] {
   return withHousehold(householdId).offers.list().map(offerFromRecord);
+}
+
+/* Seed a pre-#25 legacy week row: its offers blob lives in the dead
+   weeks.offers column, which the repository no longer writes (weeks.create
+   strips `offers`, #25 round 9 fund 4) — so backfill fixtures insert the
+   row directly, exactly as a database written before the offers table
+   existed holds it. */
+function seedLegacyWeek(
+  householdId: string,
+  year: number,
+  weekNumber: number,
+  offersBlob: string,
+): void {
+  const stamp = new Date().toISOString();
+  getDb()
+    .$client.prepare(
+      `INSERT INTO weeks (id, household_id, year, week_number, status, days,
+         stores, store, news, offers, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'new', '[]', '[]', 'lidl', '', ?, ?, ?)`,
+    )
+    .run(randomUUID(), householdId, year, weekNumber, offersBlob, stamp, stamp);
 }
 
 /* ───────── Temporary database (same pattern as test/setup.test.ts) ───────── */
@@ -910,7 +932,7 @@ describe('migration and backfill: mixed valid/invalid blob becomes table rows', 
     const blob = JSON.stringify({
       lidl: { live: true, day: '', count: 2, items: [validWithNote, invalid] },
     });
-    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    seedLegacyWeek(scope.householdId, 2026, 51, blob);
     expect(scope.weeks.getByYearWeek(2026, 51)?.offers).toBe(blob);
     expect(scope.offers.list()).toHaveLength(0);
 
@@ -1160,7 +1182,7 @@ describe('weeks.offers is dead data for the new write path', () => {
     const scope = withHousehold(household.id);
 
     const blob = JSON.stringify({ lidl: { live: true, day: 'man', count: 1, items: [validOfferJson()] } });
-    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    seedLegacyWeek(scope.householdId, 2026, 51, blob);
     const snapshot = () => scope.weeks.list().map((w) => `${w.year}/${w.week_number}:${w.offers}`);
     const before = snapshot();
 
@@ -1369,8 +1391,8 @@ describe('backfill last-wins in ascending week order (funds 1+2)', () => {
         importedAt: '2026-12-14T09:00:00.000Z',
       }),
     ]);
-    scope.weeks.create({ year: 2026, week_number: 49, offers: w49blob });
-    scope.weeks.create({ year: 2026, week_number: 50, offers: w50blob });
+    seedLegacyWeek(scope.householdId, 2026, 49, w49blob);
+    seedLegacyWeek(scope.householdId, 2026, 50, w50blob);
 
     resetBackfillMarker();
     const result = backfillOffersFromWeeks();
@@ -1401,18 +1423,15 @@ describe('backfill last-wins in ascending week order (funds 1+2)', () => {
     const scope = withHousehold(household.id);
     const identity = 'lidl|kylling|2026-12-14|2026-12-20';
 
-    scope.weeks.create({
-      year: 2026,
-      week_number: 49,
-      offers: blobWithItems([validOfferJson({ priceOre: 3995 })]),
-    });
-    scope.weeks.create({
-      year: 2026,
-      week_number: 50,
-      offers: JSON.stringify({
+    seedLegacyWeek(scope.householdId, 2026, 49, blobWithItems([validOfferJson({ priceOre: 3995 })]));
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      50,
+      JSON.stringify({
         lidl: { live: false, day: '', count: 0, items: [], removedIdentities: [identity] },
       }),
-    });
+    );
 
     resetBackfillMarker();
     backfillOffersFromWeeks();
@@ -1425,13 +1444,14 @@ describe('backfill last-wins in ascending week order (funds 1+2)', () => {
     expect(parsed.removedIdentities).toEqual([identity]);
 
     /* A post in an even later week restores the identity. */
-    scope.weeks.create({
-      year: 2026,
-      week_number: 51,
-      offers: blobWithItems([
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      51,
+      blobWithItems([
         validOfferJson({ priceOre: 2995, label: 'Hel kylling, genoprettet', sourceId: 'w51-kylling' }),
       ]),
-    });
+    );
     /* The first run wrote the marker (fund 6), so replaying the restored
        week needs the marker reset — a bare re-run is a no-op by design. */
     resetBackfillMarker();
@@ -1468,7 +1488,7 @@ describe('backfill preserves price-invalid posts and counts the unusable (fund 6
     const blob = JSON.stringify({
       lidl: { live: true, day: '', count: 2, items: [priceZero, unknownStore] },
     });
-    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    seedLegacyWeek(scope.householdId, 2026, 51, blob);
 
     resetBackfillMarker();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -1725,8 +1745,8 @@ describe('round 3 fund 2: backfill merges instead of overwriting', () => {
       sourceId: 'w50-json',
       importedAt: '2026-12-08T09:00:00.000Z',
     });
-    scope.weeks.create({ year: 2026, week_number: 49, offers: blobWithItems([w49]) });
-    scope.weeks.create({ year: 2026, week_number: 50, offers: blobWithItems([w50]) });
+    seedLegacyWeek(scope.householdId, 2026, 49, blobWithItems([w49]));
+    seedLegacyWeek(scope.householdId, 2026, 50, blobWithItems([w50]));
 
     resetBackfillMarker();
     const result = backfillOffersFromWeeks();
@@ -1764,7 +1784,7 @@ describe('round 3 fund 3: backfill re-run leaves user corrections alone', () => 
         items: [validOfferJson({ priceOre: 3995 })],
       },
     });
-    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    seedLegacyWeek(scope.householdId, 2026, 51, blob);
 
     resetBackfillMarker();
     const first = backfillOffersFromWeeks();
@@ -1816,7 +1836,7 @@ describe('round 3 fund 4: migrate() returns MigrationResult.backfill and counts 
         removedIdentities: ['kylling|hel'],
       },
     });
-    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    seedLegacyWeek(scope.householdId, 2026, 51, blob);
 
     /* Simulate a pre-backfill database so migrate() runs the backfill. */
     getDb()
@@ -1925,7 +1945,7 @@ describe('round 4 fund 3: malformed tombstones counted and logged, never silent 
         removedIdentities: malformed,
       },
     });
-    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    seedLegacyWeek(scope.householdId, 2026, 51, blob);
 
     resetBackfillMarker();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -1973,8 +1993,8 @@ describe('round 4 fund 4: a priceless later post without a label never degrades 
       priceOre: undefined,
       sourceId: 'label-w50',
     });
-    scope.weeks.create({ year: 2026, week_number: 49, offers: blobWithItems([w49]) });
-    scope.weeks.create({ year: 2026, week_number: 50, offers: blobWithItems([w50]) });
+    seedLegacyWeek(scope.householdId, 2026, 49, blobWithItems([w49]));
+    seedLegacyWeek(scope.householdId, 2026, 50, blobWithItems([w50]));
 
     resetBackfillMarker();
     const result = backfillOffersFromWeeks();
@@ -2091,7 +2111,7 @@ describe('round 4 fund 6: a direct re-run after the marker is a no-op and resurr
         items: [validOfferJson({ priceOre: 3995 })],
       },
     });
-    scope.weeks.create({ year: 2026, week_number: 51, offers: blob });
+    seedLegacyWeek(scope.householdId, 2026, 51, blob);
 
     resetBackfillMarker();
     migrate();
@@ -2146,17 +2166,19 @@ describe('round 5, fund 4: identities parse from the ends; store may not contain
     await migrateWithRetry();
     const household = createHousehold('R5-pipe-backfill-husstand');
     const scope = withHousehold(household.id);
-    scope.weeks.create({
-      year: 2026,
-      week_number: 5,
-      offers: JSON.stringify({
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      5,
+      JSON.stringify({
         lidl: { live: true, day: '', count: 1, items: [validOfferJson({ itemKey: 'kylling|stor' })] },
       }),
-    });
-    scope.weeks.create({
-      year: 2026,
-      week_number: 10,
-      offers: JSON.stringify({
+    );
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      10,
+      JSON.stringify({
         lidl: {
           live: false,
           day: '',
@@ -2165,7 +2187,7 @@ describe('round 5, fund 4: identities parse from the ends; store may not contain
           removedIdentities: ['lidl|kylling|stor|2026-12-14|2026-12-20'],
         },
       }),
-    });
+    );
     resetBackfillMarker();
     const result = backfillOffersFromWeeks();
     expect(result).toMatchObject({ inserted: 0, skipped: 0, households: 1 });
@@ -2197,10 +2219,11 @@ describe('round 5, fund 3: malformed tombstones counted and logged in both paths
     await migrateWithRetry();
     const household = createHousehold('R5-malformet-backfill-husstand');
     const scope = withHousehold(household.id);
-    scope.weeks.create({
-      year: 2026,
-      week_number: 51,
-      offers: JSON.stringify({
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      51,
+      JSON.stringify({
         lidl: {
           live: true,
           day: '',
@@ -2209,7 +2232,7 @@ describe('round 5, fund 3: malformed tombstones counted and logged in both paths
           removedIdentities: ['', 42, '   '],
         },
       }),
-    });
+    );
     resetBackfillMarker();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     let result: ReturnType<typeof backfillOffersFromWeeks> | undefined;
@@ -2286,10 +2309,11 @@ describe('round 7, fund 1: tombstone normalisation never trims itemKey segments'
     await migrateWithRetry();
     const household = createHousehold('R7-præcis-tombstone-husstand');
     const scope = withHousehold(household.id);
-    scope.weeks.create({
-      year: 2026,
-      week_number: 5,
-      offers: JSON.stringify({
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      5,
+      JSON.stringify({
         lidl: {
           live: true,
           day: '',
@@ -2300,11 +2324,12 @@ describe('round 7, fund 1: tombstone normalisation never trims itemKey segments'
           ],
         },
       }),
-    });
-    scope.weeks.create({
-      year: 2026,
-      week_number: 10,
-      offers: JSON.stringify({
+    );
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      10,
+      JSON.stringify({
         lidl: {
           live: false,
           day: '',
@@ -2313,7 +2338,7 @@ describe('round 7, fund 1: tombstone normalisation never trims itemKey segments'
           removedIdentities: ['lidl|x | y|2026-12-14|2026-12-20'],
         },
       }),
-    });
+    );
     resetBackfillMarker();
     const result = backfillOffersFromWeeks();
     expect(result).toMatchObject({ inserted: 1, skipped: 0, households: 1 });
@@ -2341,10 +2366,11 @@ describe('round 8: tombstone itemKey ends are trimmed, internal | spaces survive
     await migrateWithRetry();
     const household = createHousehold('R8-tombstone-trim-husstand');
     const scope = withHousehold(household.id);
-    scope.weeks.create({
-      year: 2026,
-      week_number: 5,
-      offers: JSON.stringify({
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      5,
+      JSON.stringify({
         lidl: {
           live: true,
           day: '',
@@ -2356,11 +2382,12 @@ describe('round 8: tombstone itemKey ends are trimmed, internal | spaces survive
           ],
         },
       }),
-    });
-    scope.weeks.create({
-      year: 2026,
-      week_number: 10,
-      offers: JSON.stringify({
+    );
+    seedLegacyWeek(
+      scope.householdId,
+      2026,
+      10,
+      JSON.stringify({
         lidl: {
           live: false,
           day: '',
@@ -2372,10 +2399,135 @@ describe('round 8: tombstone itemKey ends are trimmed, internal | spaces survive
           ],
         },
       }),
-    });
+    );
     resetBackfillMarker();
     const result = backfillOffersFromWeeks();
     expect(result).toMatchObject({ inserted: 1, skipped: 0, households: 1 });
     expect(scope.offers.list().map((r) => r.item_key)).toEqual(['x|y']);
+  });
+});
+
+/* ───────── Round 9, fund 2: a direct backfill call is atomic ───────── */
+
+describe('round 9, fund 2: en fejl midt i backfill efterlader hverken rækker eller markør', () => {
+  it('a thrown error midway through a DIRECT backfillOffersFromWeeks() call rolls back every row and the marker', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('Atomar-backfill-husstand');
+    const scope = withHousehold(household.id);
+
+    seedLegacyWeek(
+      household.id,
+      2026,
+      49,
+      JSON.stringify({
+        lidl: {
+          live: true,
+          day: '',
+          count: 1,
+          items: [validOfferJson({ itemKey: 'kylling', sourceId: 'r9-atomar-kylling' })],
+        },
+      }),
+    );
+    seedLegacyWeek(
+      household.id,
+      2026,
+      50,
+      JSON.stringify({
+        lidl: {
+          live: true,
+          day: '',
+          count: 1,
+          items: [validOfferJson({ itemKey: 'boom', label: 'Boom', sourceId: 'r9-atomar-boom' })],
+        },
+      }),
+    );
+    resetBackfillMarker();
+
+    /* Force the week-50 upsert to throw AFTER the week-49 row has landed:
+       a trigger that aborts inserts of the 'boom' identity. */
+    const sqlite = getDb().$client;
+    sqlite.exec(
+      `CREATE TRIGGER r9_boom BEFORE INSERT ON offers
+       WHEN NEW.item_key = 'boom'
+       BEGIN SELECT RAISE(ABORT, 'boom'); END`,
+    );
+    try {
+      expect(() => backfillOffersFromWeeks()).toThrow(/boom/);
+    } finally {
+      sqlite.exec('DROP TRIGGER IF EXISTS r9_boom');
+    }
+
+    /* Nothing survived: no week-49 row (rolled back with the rest) and no
+       marker — the next run retries the whole backfill from scratch
+       instead of treating the half-written row as pre-existing. */
+    expect(scope.offers.list()).toEqual([]);
+    const marker = sqlite
+      .prepare("SELECT version FROM _migrations WHERE version = 'backfill-offers-v1'")
+      .get();
+    expect(marker).toBeUndefined();
+
+    const retried = backfillOffersFromWeeks();
+    expect(retried).toMatchObject({ inserted: 2, skipped: 0, households: 1 });
+    expect(scope.offers.list().map((r) => r.item_key).sort()).toEqual(['boom', 'kylling']);
+    const markerAfter = sqlite
+      .prepare("SELECT version FROM _migrations WHERE version = 'backfill-offers-v1'")
+      .get();
+    expect(markerAfter).toBeTruthy();
+  });
+});
+
+/* ───────── Round 9, fund 1: backfill replay respects user tombstones ───────── */
+
+describe('round 9, fund 1: backfill genopliver ikke et slettet tilbud', () => {
+  it('delete via /tilbud, reset marker, direct backfill → the post is skipped-tombstoned and 0 rows remain', async () => {
+    await migrateWithRetry();
+    const household = createHousehold('R9-tombstone-backfill-husstand');
+    const scope = withHousehold(household.id);
+
+    seedLegacyWeek(
+      household.id,
+      2026,
+      51,
+      JSON.stringify({
+        lidl: {
+          live: true,
+          day: '',
+          count: 1,
+          items: [validOfferJson({ priceOre: 3995 })],
+        },
+      }),
+    );
+    resetBackfillMarker();
+    migrate();
+    expect(scope.offers.list()).toHaveLength(1);
+
+    /* Delete through /tilbud's action (offers.remove → tombstone). */
+    const removed = await withRetry(() =>
+      removeOffer(household.id, {
+        store: 'lidl',
+        itemKey: 'kylling',
+        validFrom: '2026-12-14',
+        validTo: '2026-12-20',
+      }),
+    );
+    expect(removed.ok).toBe(true);
+    expect(scope.offers.list()).toEqual([]);
+    expect(scope.offers.listTombstones()).toHaveLength(1);
+
+    /* Even with the marker manually reset, a backfill replay must not
+       resurrect the deleted offer: the blob post is skipped-tombstoned. */
+    resetBackfillMarker();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let result: ReturnType<typeof backfillOffersFromWeeks> | undefined;
+    try {
+      result = backfillOffersFromWeeks();
+    } finally {
+      const logged = warn.mock.calls.map((call) => String(call[0] ?? '')).join('\n');
+      warn.mockRestore();
+      expect(logged).toContain('skipped offer for user-deleted (tombstoned) identity');
+      expect(logged).toContain('lidl|kylling|2026-12-14|2026-12-20');
+    }
+    expect(result).toMatchObject({ inserted: 0, skipped: 1, households: 1 });
+    expect(scope.offers.list()).toEqual([]);
   });
 });

@@ -20,6 +20,7 @@ export type {
   WeekItemRecord,
   OwnRecipeRecord,
   OfferRecord,
+  OfferTombstoneRecord,
   NewHousehold,
   NewSetup,
   UpdateSetup,

@@ -16,11 +16,13 @@ Server-side SQLite-fundament (issue #21). **Importér kun fra `lib/db/index.ts`*
 3. `migrate()` kan kaldes fra en route handler eller et script uden kørende
    Next-server. Idempotent: anden kørsel giver `applied: []`.
 4. Typerne `Household`, `SetupRecord`, `WeekRecord`, `WeekItemRecord`,
-   `OwnRecipeRecord` og `OfferRecord` er eksporterede og navngivne — annotér
-   form-state med dem i stedet for at inferere. Det samme gælder input-typerne
-   til create/update pr. tabel: `NewHousehold`, `NewSetup`/`UpdateSetup`,
-   `NewWeek`/`UpdateWeek`, `NewWeekItem`/`UpdateWeekItem`,
-   `NewOwnRecipe`/`UpdateOwnRecipe` og `NewOffer`/`UpdateOffer`.
+   `OwnRecipeRecord`, `OfferRecord` og `OfferTombstoneRecord` er eksporterede
+   og navngivne — annotér form-state med dem i stedet for at inferere. Det
+   samme gælder input-typerne til create/update pr. tabel: `NewHousehold`,
+   `NewSetup`/`UpdateSetup`, `NewWeek`/`UpdateWeek`, `NewWeekItem`/
+   `UpdateWeekItem`, `NewOwnRecipe`/`UpdateOwnRecipe` og
+   `NewOffer`/`UpdateOffer`. (`NewWeek`/`UpdateWeek` indeholder bevidst ikke
+   længere den døde `weeks.offers`-kolonne, #25 runde 9 fund 4.)
 5. Client components (`"use client"`) må aldrig importere herfra
    (beslutningslog §2.3). Data hentes i server components og sendes som props.
    Håndhæves mekanisk af testen i `test/db.test.ts`.
@@ -34,7 +36,7 @@ Eksporteret overflade: `getDb`, `migrate`, `backfillOffersFromWeeks`,
 `withHousehold`, `assertOwnership`, `OwnershipError`, `createHousehold`,
 `ensureHousehold`, `getHousehold`, `listHouseholds`, typerne `Household`,
 `SetupRecord`, `WeekRecord`, `WeekItemRecord`, `OwnRecipeRecord`,
-`OfferRecord`, `NewHousehold`, `NewSetup`, `UpdateSetup`, `NewWeek`,
+`OfferRecord`, `OfferTombstoneRecord`, `NewHousehold`, `NewSetup`, `UpdateSetup`, `NewWeek`,
 `UpdateWeek`, `NewWeekItem`, `UpdateWeekItem`, `NewOwnRecipe`,
 `UpdateOwnRecipe`, `NewOffer`, `UpdateOffer`, `MigrationResult`,
 `BackfillOffersResult`.
@@ -98,7 +100,24 @@ på pris, label eller proveniens af et snapshot. Den eneste undtagelse er
 et eksplicit `overwrite: true` i browser-importen (#25 runde 7): så
 gælder vagten ikke for tilbud (poster og tombstones), så flaget også
 erstatter eksisterende tilbudsrækker; uden flaget (og altid i backfillen)
-består beskyttelsen. En uge-konflikt i
+består beskyttelsen. Slettede tilbud huskes (#25 runde 9 fund 1):
+`offers.remove` (sletningen via `/tilbud`) skriver i samme transaktion en
+række i `offers_tombstones` (migration `0003-offer-tombstones`:
+`household_id, store, item_key, valid_from, valid_to, removed_at`, unik på
+identiteten). Replay-vagten snapper også tombstones ved kørselens start:
+en post for en identitet, husstanden har slettet, springes over som
+`skipped-tombstoned` (tælles i `offersSkipped`/`skipped`, logges og — i
+`/import` — meldes i `skippedPreExisting` med besked om sletningen), så en
+re-import af samme snapshot ikke genopliver et slettet tilbud, selv om den
+slettede række ikke længere findes i snapshotet af eksisterende rækker.
+Kun et eksplicit `overwrite: true` genindfører et tombstonet tilbud (det
+rider tombstonen væk); en direkte/manuel `offers.upsert` — husstandens egen
+eksplicitte indtastning, uden for vagten — rydder også tombstonen.
+`removeByIdentity` (snapshot-tombstones inde i en replay) skriver bevidst
+ingen persistent tombstone, så en senere uge i samme replay stadig kan
+genoprette identiteten; snapshot-tombstones genanvendes ved hver replay af
+samme snapshot. `repo.offers.listTombstones()` lister husstandens
+tombstones. En uge-konflikt i
 `/import` springer kun ugerækken/`week_items` over; ugens tombstones og
 tilbud køres altid (de er husstands-ejede). Kendt begrænsning i
 browser-importen (#25 runde 8): en uge kører sine tombstones før sine
@@ -132,7 +151,9 @@ repo.offers.upsert({ store: 'lidl', item_key: 'kylling', label: 'Hel kylling',
   price_ore: 3995, valid_from: '2026-12-14', valid_to: '2026-12-20',
   imported_at: '…', source: 'manual', source_id: '…',
   provenance: 'user-entered', raw_json: null }); // konflikt opdaterer rækken
-repo.offers.remove(offerId);              // true/false; OwnershipError ved fremmed række
+repo.offers.remove(offerId);              // true/false; OwnershipError ved fremmed række;
+                                          // skriver offers_tombstones i samme transaktion
+repo.offers.listTombstones();             // identiteter slettet via /tilbud (runde 9, fund 1)
 ```
 
 `upsert` validerer med samme regler som `validateImport` (kendt butik,
@@ -153,7 +174,32 @@ re-import (`price_ore` NULL) sletter ikke en kendt pris, `imported_at`
 bevares ved samme identitet, og `raw_json` flettes nøglevis (nye nøgler
 oven på gamle, ingen tabte nøgler). En eksisterende
 `user-entered`-proveniens (og dens `source`) bliver aldrig til
-`user-imported` ved import af samme identitet.
+`user-imported` ved import af samme identitet. Hele upserten er ét
+statement — `INSERT … ON CONFLICT (household_id, store, item_key,
+valid_from, valid_to) DO UPDATE … RETURNING *` i `scope.ts` (#25 runde 9,
+fund 5) — så reglerne ovenfor (COALESCE-pris, bevaret `imported_at`/
+`user-entered`, nøglevis `raw_json`-fletning) håndhæves i SQL, og to
+samtidige upserts ikke kan kollidere på unik-nøglen med en
+find-then-insert-race. `backfillOffersFromWeeks()` kører desuden hele
+kørslen (upserts + markør) i én transaktion åbnet af selve funktionen
+(#25 runde 9, fund 2), og `migrate()` gentager backfill-markørtjekket som
+første statement inde i en immediate-transaktion (#25 runde 9, fund 3),
+så to samtidige processer ikke fejler med `SQLITE_BUSY` ved
+write-upgrade. `weeks.create`/`weeks.update` kan aldrig skrive den døde
+`weeks.offers`-kolonne (#25 runde 9, fund 4): feltet er fjernet fra
+`NewWeek`/`UpdateWeek` og strippes også ved runtime, så en kald med
+`offers` gemmer `'{}'`.
+
+## Kendt begrænsning: husstands-id uden session-binding (v1)
+
+Husstands-id er i v1 en klient-parameter uden session-binding
+(`app/tilbud/actions.ts`, `resolveScope`): server actions tager
+`householdId` fra kalderen og tjekker kun, at husstanden findes. Enhver,
+der kender en husstands UUID, kan læse og skrive den husstands tilbud
+(`/tilbud`-handlingerne og de sider, der tager `?husstand=`). Det er en
+kendt v1-begrænsning, ikke en hemmelighed: rigtig binding af husstand til
+den loggede bruger hører til i auth-arbejdet (#29), hvor id'et skal komme
+fra sessionen og aldrig fra klienten.
 
 ## Eksempel til #23 (`/setup`)
 

@@ -142,7 +142,10 @@ export interface CommitResult {
    * only because their identity already existed before this import (the
    * idempotent re-import case). They are counted in `offersSkipped` too,
    * but they are NOT errors — a repeated import is expected, not a failure —
-   * so they live in this own list instead of `errors`.
+   * so they live in this own list instead of `errors`. Since #25 round 9
+   * (fund 1) offers skipped because the household deleted the identity
+   * through /tilbud (persistent offers_tombstones, message says so) live
+   * here too; overwrite: true is the way to bring such an offer back.
    */
   skippedPreExisting: ImportError[];
   errors: ImportError[];
@@ -855,15 +858,22 @@ export function preview(source: BrowserStateSource, options: PreviewOptions = {}
      a scope that already holds an offer identity makes a re-import of that
      offer a skip (unless overwrite), so it must leave wouldImport. Keys come
      from one builder (offerKey), joined with NUL so an itemKey containing
-     `|` cannot alias another. */
+     `|` cannot alias another. User-deleted (tombstoned) offers count the
+     same way (#25 round 9, fund 1): without overwrite commit() would skip
+     them as 'skipped-tombstoned', so they must leave wouldImport too —
+     but they are not "existing" rows, so they stay out of `existing`. */
   const offerKey = (row: Pick<NewOffer, 'store' | 'item_key' | 'valid_from' | 'valid_to'>) =>
     [row.store, row.item_key, row.valid_from, row.valid_to].join('\u0000');
   let existingOfferCount = 0;
+  let tombstonedOfferCount = 0;
   if (scope) {
     const existingOfferKeys = new Set(scope.offers.list().map(offerKey));
+    const tombstonedOfferKeys = new Set(scope.offers.listTombstones().map(offerKey));
     for (const week of parsed.weeks) {
       for (const offer of week.offers) {
-        if (existingOfferKeys.has(offerKey(offer))) existingOfferCount++;
+        const key = offerKey(offer);
+        if (existingOfferKeys.has(key)) existingOfferCount++;
+        else if (tombstonedOfferKeys.has(key)) tombstonedOfferCount++;
       }
     }
   }
@@ -878,7 +888,9 @@ export function preview(source: BrowserStateSource, options: PreviewOptions = {}
     activeWeek: parsed.activeWeek,
     records,
     wouldImport:
-      parsed.counts.total + parsed.counts.offers - (overwrite ? 0 : existingCount),
+      parsed.counts.total +
+      parsed.counts.offers -
+      (overwrite ? 0 : existingCount + tombstonedOfferCount),
     existing: existingCount,
   };
 }
@@ -904,6 +916,12 @@ function writeError(key: string, err: unknown): ImportError {
  * overwritten unless options.overwrite is explicitly true. The source
  * (browser storage / snapshot object) is never mutated; unknown keys
  * are reported and left alone. One bad record never blocks the others.
+ * Offers the household deleted through /tilbud since the last import are
+ * NOT resurrected (#25 round 9, fund 1): their identities persist in
+ * offers_tombstones, the replay guard snapshots them at import start,
+ * and only an explicit options.overwrite brings such an offer back —
+ * so "a second run imports 0" stays true even when the household
+ * deleted an offer in between.
  */
 export function commit(
   scope: HouseholdScope,
@@ -951,7 +969,11 @@ export function commit(
      guard's pre-existing check is bypassed for offers too, so the flag
      replaces existing offer rows (posts and tombstones) exactly as it
      already did weeks/setup — the backfill passes no overwrite and keeps
-     the protection. */
+     the protection. The guard also snapshots the persistent
+     offers_tombstones (#25 round 9, fund 1): a post for an identity the
+     household deleted through /tilbud is skipped ('skipped-tombstoned')
+     unless overwrite is set, so re-importing the same snapshot cannot
+     resurrect a deleted offer. */
   const replay = createOffersReplayGuard(() => scope, { overwrite });
 
   /* One informational pre-existing skip (round 7, fund 2): counted in
@@ -973,6 +995,29 @@ export function commit(
       message:
         `${kind === 'tombstone' ? 'Tombstonen' : 'Tilbuddet'} ${identity} i "${weekKey}" blev sprunget over, ` +
         `fordi tilbuddet fandtes før importen.`,
+    });
+  };
+
+  /* One informational tombstone skip (#25 round 9, fund 1): the household
+     deleted this identity through /tilbud before the import, so the post
+     is skipped — counted in offersSkipped, warned and listed in
+     skippedPreExisting with a message naming the deletion (and the
+     overwrite way back), never an error. */
+  const recordSkippedTombstoned = (
+    weekKey: string,
+    weekLabel: string,
+    identity: string,
+  ): void => {
+    offersSkipped++;
+    console.warn(
+      `[browser-import] skipped offer for user-deleted (tombstoned) identity ` +
+        `household=${scope.householdId} week=${weekLabel} identity=${identity}`,
+    );
+    skippedPreExisting.push({
+      key: weekKey,
+      message:
+        `Tilbuddet ${identity} i "${weekKey}" blev sprunget over, ` +
+        `fordi husstanden har slettet det. Brug "overskriv", hvis tilbuddet skal genindføres.`,
     });
   };
 
@@ -1069,12 +1114,17 @@ export function commit(
       }
       // Offers through the same guard: pre-existing identities are skipped
       // (informational, fund 2 — own list, not errors) unless overwrite
-      // (fund 3); run-created ones merge via the common upsert.
+      // (fund 3); run-created ones merge via the common upsert. Posts for
+      // identities the household deleted through /tilbud are skipped the
+      // same way (#25 round 9, fund 1 — 'skipped-tombstoned') unless
+      // overwrite explicitly brings them back.
       for (const offer of week.offers) {
         try {
           const outcome = replay.upsert(scope.householdId, offer);
           if (outcome.status === 'skipped-pre-existing') {
             recordSkippedPreExisting(week.key, weekLabel, outcome.identity, 'offer');
+          } else if (outcome.status === 'skipped-tombstoned') {
+            recordSkippedTombstoned(week.key, weekLabel, outcome.identity);
           } else {
             offersImported++;
           }

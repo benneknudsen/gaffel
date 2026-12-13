@@ -509,7 +509,7 @@ function validateIdentityParts(
   const itemKeyText = typeof itemKey === 'string' ? itemKey.trim() : '';
   const from = typeof validFrom === 'string' ? validFrom.trim() : '';
   const to = typeof validTo === 'string' ? validTo.trim() : '';
-  if (!storeText || !itemKeyText.trim() || !from || !to) {
+  if (!storeText || !itemKeyText || !from || !to) {
     return fail('identiteten er ufuldstændig (store, itemKey, validFrom og validTo kræves)');
   }
   /* `|` in store is rejected (#25 round 5, fund 4): parsing an identity
@@ -851,23 +851,49 @@ export function newOfferFromOffer(offer: Offer, rawJson?: string | null): NewOff
      never passes it) the pre-existing check is bypassed for offer posts
      and tombstones alike, so "replace existing rows" (ImportOptions)
      actually replaces them instead of skipping every pre-existing offer.
+   - Persistent user deletions (#25 round 9, fund 1): the snapshot also
+     captures offers_tombstones (identities deleted through /tilbud's
+     offers.remove). A post for a tombstoned identity is reported back as
+     'skipped-tombstoned' and never written unless overwrite is set — a
+     re-import of the same snapshot therefore cannot resurrect an offer
+     the household deleted after the previous import, even though the
+     deleted row no longer appears in the pre-existing snapshot. Only
+     tombstones present at snapshot time block; a snapshot tombstone
+     applied inside this run (removeByIdentity, which writes no persistent
+     tombstone) does not stop a later week of the same replay restoring
+     the identity.
 
    The guard only needs the offers slice of a household scope, which
    keeps this module free of any database runtime import (the browser
    import module is bundled for the client preview too). Direct
    repository/action upserts (the household's own correction path in
-   /tilbud) are deliberately outside this guard. */
+   /tilbud) are deliberately outside this guard — they are explicit user
+   writes, and offers.upsert clears the identity's tombstone when one
+   lands; only snapshot replays are held to the tombstone rule. */
 
 export interface OffersReplayScope {
   offers: {
     list(): OfferRecord[];
+    /* Persistent user-deleted identities (#25 round 9, fund 1), so the
+       guard can snapshot them alongside the existing rows. Structural:
+       only the four identity fields are read here. */
+    listTombstones(): Array<{
+      store: string;
+      item_key: string;
+      valid_from: string;
+      valid_to: string;
+    }>;
     upsert(offer: NewOffer): unknown;
     removeByIdentity(store: string, itemKey: string, validFrom: string, validTo: string): boolean;
   };
 }
 
 export type OffersReplayUpsertOutcome = {
-  status: 'inserted' | 'updated' | 'skipped-pre-existing';
+  /* 'skipped-tombstoned' (#25 round 9, fund 1): the identity is absent as
+     a row but present in offers_tombstones — the household deleted it
+     through /tilbud before this run, and only an explicit overwrite may
+     bring it back. */
+  status: 'inserted' | 'updated' | 'skipped-pre-existing' | 'skipped-tombstoned';
   identity: string;
 };
 
@@ -888,7 +914,11 @@ export interface OffersReplayGuardOptions {
    * Explicit "replace existing rows" (#25 round 7, fund 3): when true,
    * posts and tombstones for identities that existed before the run are
    * written instead of reported as 'skipped-pre-existing'. Default false
-   * keeps the protection of pre-existing (user-entered) rows.
+   * keeps the protection of pre-existing (user-entered) rows. Since
+   * #25 round 9 (fund 1) overwrite is also the only way a snapshot post
+   * resurrects an identity the household deleted through /tilbud
+   * (offers_tombstones): without it such posts report
+   * 'skipped-tombstoned'.
    */
   overwrite?: boolean;
 }
@@ -902,6 +932,10 @@ export function createOffersReplayGuard(
     [householdId, store, itemKey, from, to].join('\u0000');
   const preExisting = new Set<string>();
   const current = new Set<string>();
+  /* Identities deleted through /tilbud before this run (#25 round 9,
+     fund 1): snapshotted with the rows, before the household's first
+     write, so writes of this run cannot leak into it either. */
+  const tombstoned = new Set<string>();
   const snapshotted = new Set<string>();
 
   // The overwrite exception (round 7, fund 3), identical for posts/tombstones.
@@ -910,10 +944,14 @@ export function createOffersReplayGuard(
   const ensureSnapshot = (householdId: string): void => {
     if (snapshotted.has(householdId)) return;
     snapshotted.add(householdId);
-    for (const row of scopeFor(householdId).offers.list()) {
+    const scope = scopeFor(householdId);
+    for (const row of scope.offers.list()) {
       const key = keyOf(householdId, row.store, row.item_key, row.valid_from, row.valid_to);
       preExisting.add(key);
       current.add(key);
+    }
+    for (const row of scope.offers.listTombstones()) {
+      tombstoned.add(keyOf(householdId, row.store, row.item_key, row.valid_from, row.valid_to));
     }
   };
 
@@ -935,9 +973,17 @@ export function createOffersReplayGuard(
       if (shouldSkipPreExisting(key)) {
         return { status: 'skipped-pre-existing', identity };
       }
+      /* Fund 1: a user-deleted identity is only resurrected by an
+         explicit overwrite. The successful upsert below clears the
+         persistent tombstone (offers.upsert housekeeping), so this run
+         also drops the key from its snapshot set. */
+      if (tombstoned.has(key) && !overwrite) {
+        return { status: 'skipped-tombstoned', identity };
+      }
       const isUpdate = current.has(key);
       scopeFor(householdId).offers.upsert(offer);
       current.add(key);
+      tombstoned.delete(key);
       return { status: isUpdate ? 'updated' : 'inserted', identity };
     },
     removeByIdentity(householdId, identityParts) {

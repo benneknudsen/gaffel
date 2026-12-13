@@ -69,12 +69,17 @@ export function migrate(): MigrationResult {
       continue;
     }
     const sql = fs.readFileSync(path.join(dir, file), 'utf8');
-    // One transaction per file: if the SQL fails, everything rolls back and
-    // the version is not recorded, so the next migrate() retries cleanly.
-    sqlite.transaction(() => {
-      sqlite.exec(sql);
-      record.run(version, new Date().toISOString());
-    })();
+    // One immediate transaction per file: if the SQL fails, everything
+    // rolls back and the version is not recorded, so the next migrate()
+    // retries cleanly. Immediate (BEGIN IMMEDIATE) takes the write lock up
+    // front, so a second process cannot slip between the applied-check
+    // above and the write and fail this one with SQLITE_BUSY_SNAPSHOT.
+    sqlite
+      .transaction(() => {
+        sqlite.exec(sql);
+        record.run(version, new Date().toISOString());
+      })
+      .immediate();
     applied.push(version);
   }
 
@@ -89,15 +94,22 @@ export function migrate(): MigrationResult {
     .get(BACKFILL_OFFERS_MARKER);
   let backfill: BackfillOffersResult = { ...NO_BACKFILL };
   if (!backfillMarker) {
-    sqlite.transaction(() => {
-      backfill = backfillOffersFromWeeks();
-      /* The backfill itself records the marker at the end of a successful
-         run (#25 round 4, fund 6); OR IGNORE keeps that single write
-         idempotent inside this transaction. */
-      sqlite
-        .prepare('INSERT OR IGNORE INTO _migrations (version, applied_at) VALUES (?, ?)')
-        .run(BACKFILL_OFFERS_MARKER, new Date().toISOString());
-    })();
+    /* Immediate transaction, and the marker check is REPEATED as the first
+       statement inside it (#25 round 9, fund 3): two processes can both
+       pass the check above; under BEGIN IMMEDIATE the second one waits,
+       then sees the winner's marker here and skips instead of crashing
+       with SQLITE_BUSY/BUSY_SNAPSHOT on a write upgrade. */
+    sqlite
+      .transaction(() => {
+        const markerInsideTransaction = sqlite
+          .prepare('SELECT version FROM _migrations WHERE version = ?')
+          .get(BACKFILL_OFFERS_MARKER);
+        if (markerInsideTransaction) return;
+        /* The backfill records the marker itself at the end of a successful
+           run (#25 round 4, fund 6), inside this transaction. */
+        backfill = backfillOffersFromWeeks();
+      })
+      .immediate();
   }
 
   return { applied, skipped, backfill };
