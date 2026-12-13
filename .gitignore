@@ -15,12 +15,18 @@ next-env.d.ts
 !.env.example
 
 # Local database (real household data, never committed)
+.data/
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
 *.sqlite
 *.sqlite3
+# SQLite sidecar files, whatever the base name/extension (a WAL file must
+# never reach this public repo, even for a path without a .db suffix)
+*-wal
+*-shm
+*-journal
 
 # Receipts and images of them (personal data)
 receipts/
