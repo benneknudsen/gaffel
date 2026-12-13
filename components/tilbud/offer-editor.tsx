@@ -63,14 +63,18 @@ function formatImportedAt(iso: string): string {
 export function OfferEditor({
   householdId,
   initialOffers,
+  initialSkipped,
   nowIso,
 }: {
   householdId: string;
   initialOffers: Offer[];
+  /** Stored items that could not be read and are not shown (#25 round 6). */
+  initialSkipped?: number;
   nowIso: string;
 }) {
   const now = new Date(nowIso);
   const [offers, setOffers] = useState<Offer[]>(initialOffers);
+  const [skipped, setSkipped] = useState(initialSkipped ?? 0);
   const [manualErrors, setManualErrors] = useState<string[]>([]);
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -110,6 +114,7 @@ export function OfferEditor({
   ): boolean {
     if (result.ok) {
       setOffers(result.offers);
+      setSkipped(result.skipped);
       setErrors([]);
       setNotice(success);
       return true;
@@ -134,9 +139,7 @@ export function OfferEditor({
         validFrom,
         validTo,
       });
-      if (
-        applyResult(result, setManualErrors, 'Tilbuddet er gemt.')
-      ) {
+      if (applyResult(result, setManualErrors, 'Tilbuddet er gemt.')) {
         setItemKey('');
         setLabel('');
         setPriceOreText('');
@@ -200,6 +203,12 @@ export function OfferEditor({
       {notice ? (
         <p role="status" aria-live="polite">
           {notice}
+        </p>
+      ) : null}
+
+      {skipped > 0 ? (
+        <p className="muted" role="status">
+          {skipped} tilbud kunne ikke læses og blev sprunget over.
         </p>
       ) : null}
 

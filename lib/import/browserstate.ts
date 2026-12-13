@@ -11,6 +11,7 @@
 // and comments here are English.
 
 import { DISHES } from '../gaffel-data';
+import { isoWeekAndYear as danishIsoWeekAndYear } from '../tilbud/model';
 import type {
   NewOwnRecipe,
   NewSetup,
@@ -137,19 +138,16 @@ export interface PreviewOptions extends ImportOptions {
 /* ───────── ISO week helpers (year derivation rule, fact #1) ───────── */
 
 /**
- * ISO-8601 week-number and week-year for a (local) date.
+ * ISO-8601 week-number and week-year for a date.
  * Rule: the week-year is the Gregorian year of the Thursday of the week.
+ * Delegates to the one Danish (Europe/Copenhagen) calculation in
+ * lib/tilbud/model (#25 round 5) — the server's local calendar day must
+ * never pick a different "current week" than the tilbud path does around
+ * Danish midnight (on a UTC server getDay()/setDate() still say Sunday
+ * at 00:30 Danish Monday). Signature unchanged.
  */
 export function isoWeekAndYear(date: Date): { year: number; week: number } {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const day = (d.getDay() + 6) % 7; // Monday = 0
-  d.setDate(d.getDate() - day + 3); // Thursday of this week
-  const year = d.getFullYear();
-  const firstThursday = new Date(year, 0, 4);
-  const firstDay = (firstThursday.getDay() + 6) % 7;
-  firstThursday.setDate(firstThursday.getDate() - firstDay + 3);
-  const week = 1 + Math.round((d.getTime() - firstThursday.getTime()) / (7 * 24 * 60 * 60 * 1000));
-  return { year, week };
+  return danishIsoWeekAndYear(date);
 }
 
 export function isoWeekYear(date: Date): number {

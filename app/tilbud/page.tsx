@@ -8,18 +8,20 @@
 // ?husstand=<id> validated server-side via getHousehold() (see
 // resolveHouseholdSelection in lib/gaffel-weekflow) selects one — otherwise
 // a chooser is shown and the editor is not rendered at all, so nothing can
-// be written to an unchosen household. With no household yet, the default
-// household is find-or-created exactly as /import does, which then counts
-// as the single household.
+// be written to an unchosen household.
+// Round 4 (fund 4): with no household yet this GET creates nothing —
+// ingen husstands-/ugerækker oprettes (migrate() below may still run, so
+// this is not a "no database write" promise). The same neutral state as
+// /uge/start is shown instead (editor not rendered), with a link to
+// /setup where the household is created.
 
 import type { Metadata } from 'next';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 /* Relative imports (not "@/…") so Vitest, which has no "@" alias configured,
    can load this page directly in test/tilbud.test.ts — same reason the
    server actions in ./actions use relative paths. */
 import {
   assertOwnership,
-  ensureHousehold,
   getHousehold,
   listHouseholds,
   migrate,
@@ -27,7 +29,7 @@ import {
   type Household,
 } from '../../lib/db';
 import { requestedHouseholdId, resolveHouseholdSelection } from '../../lib/gaffel-weekflow';
-import { collectStoredOffers } from '../../lib/tilbud/import';
+import { collectWeekOffersDetailed } from '../../lib/tilbud/import';
 import { OfferEditor } from '../../components/tilbud/offer-editor';
 
 export const metadata: Metadata = {
@@ -101,40 +103,70 @@ function HouseholdChooser({
   );
 }
 
+/* Neutral state with no household yet — the same idea as /uge/start with
+   zero households: nothing is created or read from a household on this
+   GET, the editor is not rendered, and /setup is where the household is
+   created. */
+function NoHouseholdState() {
+  return (
+    <section className="tilbud wrap" aria-labelledby="tilbudNoHouseholdTitle">
+      <div className="pick__none">
+        <h2 className="h2" id="tilbudNoHouseholdTitle">
+          Ingen husstand endnu
+        </h2>
+        <p>
+          Du har ingen husstand endnu. Opret husstanden først, så kan du indtaste og importere
+          dine egne tilbud.
+        </p>
+        <p style={{ marginTop: 'var(--s4)' }}>
+          <a className="btn btn--ink btn--small" href="/setup">
+            Opsæt husstanden
+          </a>
+        </p>
+      </div>
+    </section>
+  );
+}
+
 export default async function Page({ searchParams }: PageProps = {}) {
   migrate();
-  let households = listHouseholds();
-  if (households.length === 0) {
-    households = [ensureHousehold('Husstanden')];
-  }
+  const households = listHouseholds();
   const sp = (await searchParams) || {};
   const requested = sp.husstand;
   const selection = resolveHouseholdSelection(households, requested, getHousehold);
 
-  if (selection.kind !== 'selected') {
-    return (
-      <main id="main">
-        <script dangerouslySetInnerHTML={{ __html: "document.documentElement.classList.add('js')" }} />
-        <TilbudIntro />
-        <HouseholdChooser households={households} invalid={requestedHouseholdId(requested).length > 0} />
-      </main>
+  let content: ReactNode;
+  if (selection.kind === 'none') {
+    content = <NoHouseholdState />;
+  } else if (selection.kind !== 'selected') {
+    content = (
+      <HouseholdChooser
+        households={households}
+        invalid={requestedHouseholdId(requested).length > 0}
+      />
+    );
+  } else {
+    const household = selection.household;
+    const weeks = withHousehold(household.id).weeks.list();
+    for (const week of weeks) assertOwnership(household.id, week);
+    /* Round 6: detailed read — current week's posts shadow older ones,
+       removal tombstones apply, and the skipped count reaches the UI. */
+    const detailed = collectWeekOffersDetailed(weeks);
+    content = (
+      <OfferEditor
+        householdId={household.id}
+        initialOffers={detailed.offers}
+        initialSkipped={detailed.skipped}
+        nowIso={new Date().toISOString()}
+      />
     );
   }
-
-  const household = selection.household;
-  const weeks = withHousehold(household.id).weeks.list();
-  for (const week of weeks) assertOwnership(household.id, week);
-  const offers = collectStoredOffers(weeks.map((week) => week.offers));
 
   return (
     <main id="main">
       <script dangerouslySetInnerHTML={{ __html: "document.documentElement.classList.add('js')" }} />
       <TilbudIntro />
-      <OfferEditor
-        householdId={household.id}
-        initialOffers={offers}
-        nowIso={new Date().toISOString()}
-      />
+      {content}
     </main>
   );
 }

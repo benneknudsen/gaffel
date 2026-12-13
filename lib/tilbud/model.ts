@@ -56,9 +56,41 @@ export function offerIdentity(
   return [offer.store, offer.itemKey, offer.validFrom, offer.validTo].join('|');
 }
 
-function isoDay(now: Date | string): string {
+/* The one Danish calendar-day calculation: the YYYY-MM-DD day in
+   Europe/Copenhagen (via sv-SE formatting), never the UTC day. Between
+   00:00 and 02:00 local time the UTC day is still yesterday, so
+   toISOString() would call an offer that expired yesterday "current"
+   and one starting today "expired". statusOf and the ISO-week
+   calculation below both go through this. */
+const danishDayFormat = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Copenhagen',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function danishDay(now: Date | string): string {
   const date = typeof now === 'string' ? new Date(now) : now;
-  return date.toISOString().slice(0, 10);
+  return danishDayFormat.format(date);
+}
+
+/* ISO-8601 week-number and week-year for the Danish calendar day of
+   `now`, computed in UTC from that day so DST transitions cannot shift
+   it — the same day statusOf uses, so an offer imported at 00:30
+   Danish time lands in the week Danish households are actually in,
+   even on a UTC server. */
+export function isoWeekAndYear(now: Date | string): { year: number; week: number } {
+  const [yearText, monthText, dayText] = danishDay(now).split('-');
+  const date = new Date(Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText), 12));
+  const day = (date.getUTCDay() + 6) % 7; // Monday = 0
+  date.setUTCDate(date.getUTCDate() - day + 3); // Thursday of this week
+  const year = date.getUTCFullYear();
+  const firstThursday = new Date(Date.UTC(year, 0, 4, 12));
+  const firstDay = (firstThursday.getUTCDay() + 6) % 7;
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - firstDay + 3);
+  const week =
+    1 + Math.round((date.getTime() - firstThursday.getTime()) / (7 * 24 * 60 * 60 * 1000));
+  return { year, week };
 }
 
 /* A usable price is a positive whole number of øre up to a sane ceiling
@@ -88,7 +120,7 @@ export function statusOf(
   if (!isValidPriceOre(offer.priceOre)) {
     return 'unknown-price';
   }
-  const today = isoDay(now);
+  const today = danishDay(now);
   if (today < offer.validFrom || today > offer.validTo) return 'expired';
   return 'current';
 }
