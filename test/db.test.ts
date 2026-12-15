@@ -222,21 +222,27 @@ afterEach(() => {
 });
 
 describe('migrations', () => {
-  it('applies 0001-init, 0002-offers and 0003-offer-tombstones once on an empty database and is idempotent on rerun', () => {
+  it('applies 0001-init, 0002-offers, 0003-offer-tombstones and 0004-receipts once on an empty database and is idempotent on rerun', () => {
     const first = migrate();
-    expect(first.applied).toEqual(['0001-init', '0002-offers', '0003-offer-tombstones']);
+    expect(first.applied).toEqual([
+      '0001-init',
+      '0002-offers',
+      '0003-offer-tombstones',
+      '0004-receipts',
+    ]);
 
     const second = migrate();
     expect(second.applied).toHaveLength(0);
     expect(second.skipped).toContain('0001-init');
     expect(second.skipped).toContain('0002-offers');
     expect(second.skipped).toContain('0003-offer-tombstones');
+    expect(second.skipped).toContain('0004-receipts');
 
-    /* Three SQL versions plus the offers-backfill marker (#25). */
+    /* Four SQL versions plus the offers-backfill marker (#25). */
     const count = getDb()
       .$client.prepare('SELECT COUNT(*) AS n FROM _migrations')
       .get() as { n: number };
-    expect(count.n).toBe(4);
+    expect(count.n).toBe(5);
     const marker = getDb()
       .$client.prepare("SELECT version FROM _migrations WHERE version = 'backfill-offers-v1'")
       .get();
@@ -370,7 +376,7 @@ describe('migrations', () => {
         closeAfterApp();
         expect(first.ok).toBe(true);
         if (first.ok) {
-          expect(first.result.applied).toEqual([...sqlVersions, '0004-ekstra']);
+          expect(first.result.applied).toEqual([...sqlVersions, '0004-ekstra'].sort());
           expect(first.result.skipped).toEqual([]);
         }
         expect(tableExists(dbFile, 'ekstra_ok')).toBe(true);
@@ -407,12 +413,12 @@ describe('migrations', () => {
           const fixed = migrate();
           getDb().close();
           expect(fixed.applied).toEqual(['0005-fejl']);
-          expect(fixed.skipped).toEqual([...sqlVersions, '0004-ekstra']);
+          expect(fixed.skipped).toEqual([...sqlVersions, '0004-ekstra'].sort());
         } else {
           const fixed = runCli(dbFile, tempRoot);
           expect(fixed.status, fixed.stderr).toBe(0);
           expect(fixed.applied).toEqual(['0005-fejl']);
-          expect(fixed.skipped).toEqual([...sqlVersions, '0004-ekstra']);
+          expect(fixed.skipped).toEqual([...sqlVersions, '0004-ekstra'].sort());
         }
         expect(tableExists(dbFile, 'rettet_ok')).toBe(true);
         expect(tableExists(dbFile, 'fejl_ok')).toBe(false);
@@ -681,6 +687,7 @@ describe('migrations', () => {
         '0002-offers',
         '0003-offer-tombstones',
         '0004-fixture-first',
+        '0004-receipts',
       ]);
       expect(result.skipped).toContain('0005-fixture-second');
       expect(result.skipped).not.toContain('0004-fixture-first');
@@ -704,7 +711,7 @@ describe('migrations', () => {
     }
   });
 
-  it('has no schema drift: PRAGMA table_info matches Object.keys(schema.<table>) for all seven tables', () => {
+  it('has no schema drift: PRAGMA table_info matches Object.keys(schema.<table>) for all eight tables', () => {
     migrate();
     const sqlite = getDb().$client;
     const tables: Array<[string, string[]]> = [
@@ -715,6 +722,7 @@ describe('migrations', () => {
       ['own_recipes', Object.keys(schema.ownRecipes)],
       ['offers', Object.keys(schema.offers)],
       ['offers_tombstones', Object.keys(schema.offersTombstones)],
+      ['receipts', Object.keys(schema.receipts)],
     ];
     for (const [table, schemaColumns] of tables) {
       const rows = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{
@@ -949,7 +957,7 @@ describe('round 9, funds 3+5: migrate double-checks its marker in an immediate t
     const count = getDb()
       .$client.prepare('SELECT COUNT(*) AS n FROM _migrations')
       .get() as { n: number };
-    expect(count.n).toBe(4);
+    expect(count.n).toBe(5);
   });
 
   it('migrate.ts repeats the SQL version check in an immediate transaction and the CLI is a thin entry over the same engine', () => {

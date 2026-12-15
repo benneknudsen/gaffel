@@ -4,6 +4,10 @@
 // to a client island.
 
 import type { AllergenConfirmationInput, LiveMutationResult } from './live-plan-store';
+import type {
+  ReceiptMutationResult,
+  SaveReceiptInput,
+} from './manual-receipt';
 
 export interface SavePlanSettingsInput {
   year: number;
@@ -107,4 +111,6 @@ export type ShoppingActions = Pick<
   | 'updateShoppingExtra'
   | 'removeShoppingExtra'
   | 'reorderShoppingLines'
->;
+> & {
+  saveReceipt(input: SaveReceiptInput): Promise<ReceiptMutationResult>;
+};
