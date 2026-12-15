@@ -7,7 +7,8 @@ import type { Metadata } from 'next';
 import type { CSSProperties } from 'react';
 import { redirect } from 'next/navigation';
 import { migrate, withHousehold } from '@/lib/db';
-import { chooseRecipeForDay } from './actions';
+import { WEEKDAYS } from '@/lib/live-plan';
+import { chooseRecipeForDayBound } from '@/lib/live-plan-actions';
 import {
   allergenSummary,
   currentHouseholdId,
@@ -24,29 +25,8 @@ export const metadata: Metadata = {
 /* Read fresh from the database on every request; build never touches it. */
 export const dynamic = 'force-dynamic';
 
-const DAYS: Array<{ key: string; label: string }> = [
-  { key: 'man', label: 'Mandag' },
-  { key: 'tir', label: 'Tirsdag' },
-  { key: 'tor', label: 'Torsdag' },
-  { key: 'fre', label: 'Fredag' },
-];
-
 function cssVars(obj: Record<string, string | number>): CSSProperties {
   return obj as CSSProperties;
-}
-
-/* “Vælg til dag” (#24 round 3 BLOCKER 2): a server action, not a GET link.
-   It writes the week_items row first (chooseRecipeForDay) and only then
-   redirects back here — the choice is never presented as made before the
-   row exists. A failure comes back as ?valgfejl=1 and is shown as an
-   error, never as a successful choice. */
-async function chooseForDay(formData: FormData) {
-  'use server';
-  const result = await chooseRecipeForDay(
-    String(formData.get('recipeId') ?? ''),
-    String(formData.get('dag') ?? ''),
-  );
-  redirect(result.ok ? '/opskrifter' : '/opskrifter?valgfejl=1');
 }
 
 type PageProps = {
@@ -63,6 +43,21 @@ export default async function Page({ searchParams }: PageProps) {
   const recipes = householdId
     ? withHousehold(householdId).ownRecipes.list().map(rowToForm)
     : [];
+
+  /* “Vælg til dag” (#24 round 3, #26 round 2): the action closure is bound
+     to the household selected by this server render. It writes the
+     week_items row first and only then redirects back here — the choice is
+     never presented as made before the row exists. */
+  async function chooseForDay(formData: FormData) {
+    'use server';
+    if (!householdId) redirect('/opskrifter?valgfejl=1');
+    const result = await chooseRecipeForDayBound(
+      householdId,
+      String(formData.get('recipeId') ?? ''),
+      String(formData.get('dag') ?? ''),
+    );
+    redirect(result.ok ? '/opskrifter' : '/opskrifter?valgfejl=1');
+  }
 
   return (
     <main id="main">
@@ -190,9 +185,9 @@ export default async function Page({ searchParams }: PageProps) {
                             Dag til {recipe.name}
                           </label>
                           <select className="pick__day" id={`day-${id}`} name="dag">
-                            {DAYS.map((d) => (
+                            {WEEKDAYS.map((d) => (
                               <option key={d.key} value={d.key}>
-                                {d.label}
+                                {d.full}
                               </option>
                             ))}
                           </select>

@@ -1,7 +1,7 @@
 // Dish motifs rendered from the dish name (never the slot), plus the static empty-plate SVG.
 // Server component: no client state, stroke styling comes from .dish__art svg in globals.css.
 
-import { artFor } from '@/lib/gaffel-art';
+import { artFor } from '../lib/gaffel-art';
 
 export function DishArt({ name }: { name: string }) {
   return (

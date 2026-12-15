@@ -637,7 +637,7 @@ describe('round-3 BLOCKER 2: chooseRecipeForDay writes the week row', () => {
     ]);
 
     /* Invalid day, unknown recipe and example sketch write nothing. */
-    const badDay = await chooseRecipeForDay(recipeId, 'ons');
+    const badDay = await chooseRecipeForDay(recipeId, 'xyz');
     expect(badDay.ok).toBe(false);
     if (!badDay.ok) expect(badDay.fieldErrors.day).toBeTruthy();
 
@@ -655,6 +655,44 @@ describe('round-3 BLOCKER 2: chooseRecipeForDay writes the week row', () => {
 
     expect(scope.weekItems.list(weeks[0].id)).toHaveLength(2);
     expect(scope.weeks.list()).toHaveLength(1);
+  });
+
+  it('accepts all seven weekdays, preserves the four stored slots and orders chronologically', async () => {
+    migrate();
+    const household = createHousehold('Syv-dage-husstanden');
+    const scope = withHousehold(household.id);
+
+    const saved = await saveOwnRecipe(validInput());
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) throw new Error('expected ok');
+    const recipeId = saved.recipe.id as string;
+
+    /* Choose in a non-chronological order to prove readback ordering does
+       not depend on insertion order or numeric slot order. */
+    for (const day of ['son', 'ons', 'man', 'lor', 'fre', 'tir', 'tor']) {
+      const chosen = await chooseRecipeForDay(recipeId, day);
+      expect(chosen.ok).toBe(true);
+      if (!chosen.ok) throw new Error('expected ok');
+      expect(chosen.weekItem.dayKey).toBe(day);
+    }
+
+    const week = scope.weeks.list()[0];
+    expect(week).toBeDefined();
+    const stored = scope.weekItems
+      .list(week.id)
+      .filter((item) => item.kind === 'dish')
+      .sort((a, b) => ['man', 'tir', 'ons', 'tor', 'fre', 'lor', 'son'].indexOf(a.day_key) - ['man', 'tir', 'ons', 'tor', 'fre', 'lor', 'son'].indexOf(b.day_key));
+    expect(stored.map((item) => item.day_key)).toEqual([
+      'man',
+      'tir',
+      'ons',
+      'tor',
+      'fre',
+      'lor',
+      'son',
+    ]);
+    expect(stored.map((item) => item.slot)).toEqual([1, 2, 5, 3, 4, 6, 7]);
+    expect(stored.every((item) => item.recipe_id === recipeId)).toBe(true);
   });
 
   it('with no household, chooseRecipeForDay fails generically and writes nothing', async () => {
