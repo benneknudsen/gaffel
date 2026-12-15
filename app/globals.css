@@ -479,10 +479,10 @@ body[data-week-status="new"] .duel { color: var(--ink-2); }
 @media (hover: hover) { .dlg__days .daychip--locked:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); } }
 .mononote { font: 400 13px/1.55 var(--mono); color: var(--ink-2); max-width: 56ch; }
 .reads { display: grid; }
-.read { display: grid; gap: var(--s2); padding: var(--s4) 0; border-top: 1px solid var(--line); }
-.read__name { font-weight: 500; }
-.read__steps { display: flex; flex-wrap: wrap; gap: 4px var(--s5); font: 400 13px/1.6 var(--mono); }
-.read__s { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--ink-2); }
+.read { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--s2); padding: var(--s4) 0; border-top: 1px solid var(--line); }
+.read__name { min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.read__steps { display: flex; flex-wrap: wrap; gap: 4px var(--s5); min-width: 0; font: 400 13px/1.6 var(--mono); }
+.read__s { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; color: var(--ink-2); }
 .read__s[data-state="done"] { color: var(--ink); }
 .read__s[data-state="done"] .od-icon { color: var(--sage); }
 .read__s[data-state="run"] { color: var(--ink); }

@@ -1,31 +1,25 @@
-// Shopping island (/indkoeb): owns the basket and receipt state, ported 1:1
-// from design/reference/shopping.html (lines 112-318). First render is the
-// deterministic seed week (45) handed in by the server component; persisted
-// state hydrates on mount. The receipt scan is simulated client-side only —
-// an uploaded file is previewed, never read or sent anywhere.
+// Shopping island (/indkoeb): renders the household's durable locked snapshot
+// (#26), checks/adds/reorders lines through server actions and shows the
+// changed-plan warning with an explicit "Opdatér indkøbslisten" button.
+// Prices come from the household's own offers valid on the Danish today;
+// unknown or ambiguous prices stay visibly unknown, never 0 and never demo.
+// The receipt panel stays the clearly marked prototype example until #28.
 
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { DEPTS, ITEMS, PANTRY, STORES, round2, type Item } from '@/lib/gaffel-data';
-import {
-  fmt,
-  itemPrice,
-  loadActiveWeek,
-  loadSetup,
-  save,
-  type ShopExtra,
-  type WeekState,
-} from '@/lib/gaffel-state';
+import { DEPTS, PANTRY, STORES, round2, type StoreKey } from '../lib/gaffel-data';
+import { fmt } from '../lib/gaffel-state';
 import {
   bonPaint,
   chipFor,
   exampleLines,
-  groupsFor,
   parseTotal,
   type BonLine,
-  type ShopItem,
-} from '@/lib/gaffel-shopping';
+} from '../lib/gaffel-shopping';
+import { formatOre } from '../lib/live-plan';
+import type { LiveFieldErrors, LiveShoppingLine, LiveWeekLoad } from '../lib/live-plan-store';
+import type { ShoppingActions } from '../lib/live-actions';
 
 function cssVars(obj: Record<string, string | number>): CSSProperties {
   return obj as CSSProperties;
@@ -53,8 +47,53 @@ interface ToastItem {
   out: boolean;
 }
 
-export function ShoppingView({ seed }: { seed: WeekState }) {
-  const [state, setState] = useState<WeekState>(seed);
+function priceLabel(line: LiveShoppingLine): string {
+  if (line.kind === 'extra') return 'Ukendt pris';
+  return line.price.totalOre == null ? 'Ukendt pris' : `${formatOre(line.price.totalOre)} kr`;
+}
+
+function priceReason(line: LiveShoppingLine, today: string): string {
+  if (line.kind === 'extra') return 'Tilføjet af dig · ingen pris i prisbogen';
+  if (line.price.status === 'known') return '';
+  switch (line.price.reason) {
+    case 'no-offer':
+      return 'Ingen gyldig pris i dag';
+    case 'not-current':
+      if (line.price.offer && line.price.offer.validFrom > today) {
+        return `Tilbuddet er ikke aktivt endnu — gælder fra ${line.price.offer.validFrom}`;
+      }
+      return 'Tilbuddet er udløbet eller ikke gyldigt i dag';
+    case 'offer-without-price':
+      return 'Tilbuddet mangler pris';
+    case 'ambiguous-offer':
+      return 'Flere gyldige tilbud — prisen er ukendt';
+    case 'ambiguous-amount':
+      return 'Mængden kan ikke prissættes uden en kendt pakkestørrelse';
+    default:
+      return 'Ukendt pris';
+  }
+}
+
+function sourceText(line: LiveShoppingLine): string {
+  if (!line.price.offer) return '';
+  const offer = line.price.offer;
+  const source = offer.source === 'manual' ? 'manuel indtastning' : 'JSON-import';
+  return `Kilde: ${source} · gyldig ${offer.validFrom}–${offer.validTo}`;
+}
+
+function weekPath(householdId: string, year: number, week: number): string {
+  return `/uge/start?husstand=${encodeURIComponent(householdId)}&aar=${year}&uge=${week}`;
+}
+
+export function ShoppingView({
+  initial,
+  actions,
+}: {
+  initial: LiveWeekLoad;
+  actions: ShoppingActions;
+}) {
+  const [data, setData] = useState<LiveWeekLoad>(initial);
+  const [pending, setPending] = useState(false);
   const [closed, setClosed] = useState<Record<string, boolean>>({ pantry: true });
   const [addValues, setAddValues] = useState<Record<string, string>>({});
   const [addErrors, setAddErrors] = useState<Record<string, boolean>>({});
@@ -75,22 +114,34 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
   const [dragOver, setDragOver] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const pendingFocusRef = useRef<string | null>(null);
   const toastIdRef = useRef(0);
   const scanTimerRef = useRef(0);
   const objUrlRef = useRef<string | null>(null);
   const reducedMotionRef = useRef(false);
 
-  const allItems: ShopItem[] = [...ITEMS, ...state.extra];
-  const inBasketItems = allItems.filter((it) => state.checked.indexOf(it.id) !== -1);
-  const basketSum = round2(
-    inBasketItems.reduce((a, it) => a + (it.custom ? 0 : itemPrice(state, it as Item, state.store)), 0),
-  );
-  const kombi = state.store === 'kombi';
-  const groups = groupsFor(state.store, allItems, DEPTS, PANTRY).filter((g) => g.key !== 'pantry');
-
+  const shopping = data.shopping;
+  const lines = shopping.lines;
+  const itemLines = lines.filter((l) => l.kind === 'item');
+  const extraLines = lines.filter((l) => l.kind === 'extra');
+  const storeKey = (data.store as StoreKey) in STORES ? (data.store as StoreKey) : 'lidl';
   const paint = bonPaint(bonLines);
   const resultChip = chipFor(bonTotal, paint.sum);
+  const basketSumText =
+    shopping.checkedTotalOre == null ? 'Ukendt' : formatOre(shopping.checkedTotalOre);
+  const totalText = shopping.totalOre == null ? 'Ukendt' : formatOre(shopping.totalOre);
+
+  useEffect(() => {
+    setData(initial);
+  }, [initial]);
+
+  useEffect(() => {
+    document.body.dataset.weekStatus = data.status;
+    document.body.dataset.store = data.store;
+    return () => {
+      delete document.body.dataset.weekStatus;
+      delete document.body.dataset.store;
+    };
+  }, [data.status, data.store]);
 
   function toast(msg: string) {
     const id = ++toastIdRef.current;
@@ -99,146 +150,132 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3600 + 240);
   }
 
-  function commit(next: WeekState) {
-    setState(next);
-    save(next);
+  function errorText(errors: LiveFieldErrors): string {
+    return Object.values(errors).filter(Boolean).join(' ') || 'Handlingen kunne ikke gennemføres.';
   }
 
-  /* Hydrate persisted setup/week once; nothing is written back from this effect. */
   useEffect(() => {
     reducedMotionRef.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const setup = loadSetup();
-    setState(loadActiveWeek(setup));
-  }, []);
-
-  /* Body attribute drives the [data-when] CSS, same mechanism as the prototype. */
-  useEffect(() => {
-    document.body.dataset.weekStatus = state.weekStatus;
-    return () => {
-      delete document.body.dataset.weekStatus;
-    };
-  }, [state.weekStatus]);
-
-  /* Intro ready class + reveal observer for the basket/receipt panels. */
-  useEffect(() => {
     document.documentElement.classList.add('js');
-    let done = false;
-    const ready = () => {
-      if (done) return;
-      done = true;
-      document.documentElement.classList.add('is-ready');
-    };
-    const raf = window.requestAnimationFrame(() => window.requestAnimationFrame(ready));
-    const timer = window.setTimeout(ready, 120);
-    window.addEventListener('load', ready);
-
-    const els = document.querySelectorAll<HTMLElement>('.reveal:not(.is-in)');
-    let io: IntersectionObserver | null = null;
-    if ('IntersectionObserver' in window && !reducedMotionRef.current) {
-      io = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((en) => {
-            if (en.isIntersecting) {
-              en.target.classList.add('is-in');
-              io?.unobserve(en.target);
-            }
-          });
-        },
-        { rootMargin: '0px 0px -8% 0px', threshold: 0.08 },
-      );
-      els.forEach((el) => io?.observe(el));
-    } else {
-      els.forEach((el) => el.classList.add('is-in'));
-    }
-
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.clearTimeout(timer);
-      window.removeEventListener('load', ready);
-      io?.disconnect();
-    };
+    document.documentElement.classList.add('is-ready');
   }, []);
+
+  function clearPreviewObjectUrl() {
+    if (!objUrlRef.current) return;
+    try {
+      URL.revokeObjectURL(objUrlRef.current);
+    } catch {
+      /* already gone */
+    }
+    objUrlRef.current = null;
+  }
 
   useEffect(() => {
     window.clearTimeout(scanTimerRef.current);
-    if (objUrlRef.current) {
-      try {
-        URL.revokeObjectURL(objUrlRef.current);
-      } catch {
-        /* already gone */
-      }
-      objUrlRef.current = null;
-    }
-    // Unmount only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    clearPreviewObjectUrl();
   }, []);
 
-  /* Deferred focus (add-field refocus, first add field after remove, drop after reset). */
-  useEffect(() => {
-    const sel = pendingFocusRef.current;
-    if (!sel) return;
-    const el = document.querySelector(sel);
-    if (el instanceof HTMLElement) {
-      el.focus();
-      pendingFocusRef.current = null;
-    }
-  }, [state, bonPhase]);
+  async function toggleChecked(identity: string, checked: boolean) {
+    if (pending) return;
+    setPending(true);
+    const result = await actions.setShoppingLineChecked({
+      year: data.year,
+      week: data.week,
+      identity,
+      checked,
+    });
+    setPending(false);
+    if (result.ok) setData(result.state);
+    else toast(errorText(result.fieldErrors));
+  }
 
-  function toggleChecked(id: string, checked: boolean) {
-    const has = state.checked.indexOf(id) !== -1;
-    if (checked === has) return;
-    const nextChecked = checked ? [...state.checked, id] : state.checked.filter((c) => c !== id);
-    commit({ ...state, checked: nextChecked });
+  async function addExtra(dept: string) {
+    if (pending) return;
+    const name = (addValues[dept] || '').trim();
+    if (!name) {
+      setAddErrors((prev) => ({ ...prev, [dept]: true }));
+      document.getElementById('add-' + dept)?.focus();
+      return;
+    }
+    const randomId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `x-${crypto.randomUUID()}`
+        : `x-${Date.now()}-${Math.round(Math.random() * 1e6)}`;
+    setPending(true);
+    const result = await actions.addShoppingExtra({
+      year: data.year,
+      week: data.week,
+      id: randomId,
+      name,
+      dept,
+      at: data.store === 'kombi' ? dept : data.store,
+    });
+    setPending(false);
+    if (result.ok) {
+      setData(result.state);
+      setAddValues((prev) => ({ ...prev, [dept]: '' }));
+      setAddErrors((prev) => ({ ...prev, [dept]: false }));
+      toast(name + ' er tilføjet til listen');
+    } else {
+      toast(errorText(result.fieldErrors));
+    }
+  }
+
+  async function removeExtra(id: string) {
+    if (pending) return;
+    setPending(true);
+    const result = await actions.removeShoppingExtra({
+      year: data.year,
+      week: data.week,
+      id,
+    });
+    setPending(false);
+    if (result.ok) setData(result.state);
+    else toast(errorText(result.fieldErrors));
+  }
+
+  async function moveLine(identity: string, delta: number) {
+    if (pending) return;
+    const index = lines.findIndex((l) => l.identity === identity);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= lines.length) return;
+    const ordered = lines.map((l) => l.identity);
+    const [moved] = ordered.splice(index, 1);
+    ordered.splice(target, 0, moved);
+    setPending(true);
+    const result = await actions.reorderShoppingLines({
+      year: data.year,
+      week: data.week,
+      orderedIdentities: ordered,
+    });
+    setPending(false);
+    if (result.ok) setData(result.state);
+    else toast(errorText(result.fieldErrors));
+  }
+
+  async function refreshList() {
+    if (pending) return;
+    setPending(true);
+    const result = await actions.refreshShoppingList({
+      year: data.year,
+      week: data.week,
+    });
+    setPending(false);
+    if (result.ok) {
+      setData(result.state);
+      toast('Indkøbslisten er opdateret ud fra den aktuelle madplan');
+    } else {
+      toast(errorText(result.fieldErrors));
+    }
   }
 
   function toggleDept(key: string) {
     setClosed((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
-  function addItem(key: string) {
-    const input = document.getElementById('add-' + key);
-    const name = (addValues[key] || '').trim();
-    if (!name) {
-      setAddErrors((prev) => ({ ...prev, [key]: true }));
-      input?.focus();
-      return;
-    }
-    const item: ShopExtra = {
-      id: 'x' + Date.now(),
-      name,
-      qty: '',
-      dept: kombi ? 'groent' : key,
-      at: kombi ? key : 'lidl',
-      use: [],
-      tag: '',
-      custom: true,
-    };
-    commit({ ...state, extra: [...state.extra, item] });
-    setAddValues((prev) => ({ ...prev, [key]: '' }));
-    setAddErrors((prev) => ({ ...prev, [key]: false }));
-    pendingFocusRef.current = '[id="add-' + key + '"]';
-    toast(name + ' er tilføjet til listen');
-  }
-
-  function removeItem(id: string) {
-    commit({
-      ...state,
-      extra: state.extra.filter((it) => it.id !== id),
-      checked: state.checked.filter((c) => c !== id),
-    });
-    pendingFocusRef.current = '[data-add]';
-  }
-
   function startBon(file: File | null) {
     window.clearTimeout(scanTimerRef.current);
-    if (objUrlRef.current) {
-      try {
-        URL.revokeObjectURL(objUrlRef.current);
-      } catch {
-        /* already gone */
-      }
-      objUrlRef.current = null;
-    }
+    clearPreviewObjectUrl();
     setBonLines(exampleLines().map((l) => ({ ...l, disc: l.disc ? { ...l.disc } : null })));
     setBonTotal(247);
     setTotalInput('247,00');
@@ -272,19 +309,11 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
 
   function resetBon() {
     window.clearTimeout(scanTimerRef.current);
-    if (objUrlRef.current) {
-      try {
-        URL.revokeObjectURL(objUrlRef.current);
-      } catch {
-        /* already gone */
-      }
-      objUrlRef.current = null;
-    }
+    clearPreviewObjectUrl();
     setPreviewUrl(null);
     setIsScanning(false);
     setShowResult(false);
     setBonPhase('idle');
-    pendingFocusRef.current = '.drop';
   }
 
   function readTotal() {
@@ -303,27 +332,23 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
     setBonLines((prev) => prev.map((l, i) => (i === index ? { ...l, to } : l)));
   }
 
-  function itemRow(it: ShopItem): ReactNode {
-    const custom = !!it.custom;
+  function itemRow(line: LiveShoppingLine, index: number): ReactNode {
+    const custom = line.kind === 'extra';
     const uses =
-      !custom && it.use && it.use.length ? (
-        <span className="label muted">
-          Bruges til ret {it.use.map((n) => '0' + n).join(' + ')}
-        </span>
+      !custom && line.sourceRecipeNames.length > 0 ? (
+        <span className="label muted">Bruges til {line.sourceRecipeNames.join(' + ')}</span>
       ) : null;
-    const tag = it.tag ? (
-      <span className="chip" data-tone={it.tag === 'AVISTILBUD' ? 'ochre' : 'blue'}>
-        {it.tag === 'AVISTILBUD' ? 'Avistilbud' : 'Prisbog'}
-      </span>
-    ) : null;
+    const source = sourceText(line);
+    const reason = priceReason(line, data.today);
     return (
-      <label className="item" key={it.id} style={{ position: 'relative' }}>
+      <label className="item" key={line.rowId} style={{ position: 'relative' }}>
         <input
           className="sr"
           type="checkbox"
-          data-item={it.id}
-          checked={state.checked.indexOf(it.id) !== -1}
-          onChange={(e) => toggleChecked(it.id, e.target.checked)}
+          data-item={line.identity}
+          checked={line.checked}
+          disabled={pending}
+          onChange={(e) => void toggleChecked(line.identity, e.target.checked)}
         />
         <span className="check">
           <svg className="od-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -331,118 +356,138 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
           </svg>
         </span>
         <span className="item__main">
-          <span className="item__name">{it.name}</span>
+          <span className="item__name">{line.name}</span>
           <span className="item__meta">
-            {it.qty ? <span className="label muted">{it.qty}</span> : null}
-            {custom ? (
-              <span className="label muted">Tilføjet af dig · ingen pris i prisbogen</span>
-            ) : (
-              uses
-            )}
-            {tag}
+            <span className="label muted">{line.qtyText}</span>
+            {uses}
+            {custom ? <span className="label muted">Tilføjet af dig</span> : null}
+            {source ? <span className="label muted">{source}</span> : null}
+            {reason ? <span className="label muted">{reason}</span> : null}
+            <span className="label muted" style={{ display: 'inline-flex', gap: 4 }}>
+              <button
+                type="button"
+                className="label"
+                style={{ minHeight: 44, minWidth: 44, textDecoration: 'underline' }}
+                aria-label={`Flyt ${line.name} op`}
+                disabled={pending || index === 0}
+                onClick={(e) => {
+                  e.preventDefault();
+                  void moveLine(line.identity, -1);
+                }}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="label"
+                style={{ minHeight: 44, minWidth: 44, textDecoration: 'underline' }}
+                aria-label={`Flyt ${line.name} ned`}
+                disabled={pending || index === lines.length - 1}
+                onClick={(e) => {
+                  e.preventDefault();
+                  void moveLine(line.identity, 1);
+                }}
+              >
+                ↓
+              </button>
+            </span>
           </span>
         </span>
-        <span className="item__price">
+        <span className="item__price" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+          <span>{priceLabel(line)}</span>
           {custom ? (
             <button
               type="button"
               className="label"
-              data-remove={it.id}
+              data-remove={line.identity}
               style={{ minHeight: 44, textDecoration: 'underline' }}
-              aria-label={'Fjern ' + it.name}
+              aria-label={'Fjern ' + line.name}
+              disabled={pending}
               onClick={(e) => {
                 e.preventDefault();
-                removeItem(it.id);
+                void removeExtra(line.identity);
               }}
             >
               Fjern
             </button>
-          ) : (
-            fmt(itemPrice(state, it as Item, state.store)) + ' kr'
-          )}
+          ) : null}
         </span>
       </label>
     );
   }
 
-  function groupBlock(g: { key: string; title: string; items: ShopItem[] }): ReactNode {
-    const open = !closed[g.key];
-    const n = g.items.filter((it) => state.checked.indexOf(it.id) !== -1).length;
-    const countText = g.items.length ? n + ' af ' + g.items.length + ' i kurven' : 'Ingen varer endnu';
-    const addBody = (
-      <>
-        {g.items.map(itemRow)}
-        <div className="add">
-          <label className="label muted" htmlFor={'add-' + g.key} style={{ gridColumn: '1 / -1' }}>
-            Tilføj vare til {g.title}
-          </label>
-          <input
-            id={'add-' + g.key}
-            data-add={g.key}
-            type="text"
-            placeholder="fx citroner"
-            autoComplete="off"
-            aria-describedby={'adderr-' + g.key}
-            aria-invalid={addErrors[g.key] || undefined}
-            value={addValues[g.key] || ''}
-            onChange={(e) => {
-              const v = e.target.value;
-              setAddValues((prev) => ({ ...prev, [g.key]: v }));
-              if (addErrors[g.key]) setAddErrors((prev) => ({ ...prev, [g.key]: false }));
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                addItem(g.key);
-              }
-            }}
-          />
-          <button
-            type="button"
-            data-addbtn={g.key}
-            aria-label={'Tilføj vare til ' + g.title}
-            onClick={() => addItem(g.key)}
-          >
-            <ArrowIcon />
-          </button>
-          <p className="err" id={'adderr-' + g.key} style={{ gridColumn: '1 / -1' }} hidden={!addErrors[g.key]}>
-            Skriv et varenavn, før du tilføjer.
-          </p>
-        </div>
-      </>
-    );
+  function extraDeptGroup(dept: string): ReactNode {
+    const title = DEPTS[dept];
+    const items = extraLines.filter((line) => line.dept === dept);
+    const open = !closed[dept];
+    const checkedIn = items.filter((it) => it.checked).length;
+    const countText = items.length
+      ? `${checkedIn} af ${items.length} i kurven`
+      : 'Ingen egne varer endnu';
     return (
-      <section className="dept" key={g.key}>
+      <section className="dept" key={dept}>
         <h3 style={{ margin: 0 }}>
           <button
             type="button"
             className="dept__head"
-            data-toggle={g.key}
+            data-toggle={dept}
             aria-expanded={open}
-            aria-controls={'g-' + g.key}
-            onClick={() => toggleDept(g.key)}
+            aria-controls={'g-' + dept}
+            onClick={() => toggleDept(dept)}
           >
             <span className="od-field">
-              <span className="dept__name">{g.title}</span>
-              <span className="label muted" id={'cnt-' + g.key}>
+              <span className="dept__name">{title}</span>
+              <span className="label muted" id={'cnt-' + dept}>
                 {countText}
               </span>
             </span>
             <ChevronIcon />
           </button>
         </h3>
-        <div id={'g-' + g.key} hidden={!open}>
-          {addBody}
+        <div id={'g-' + dept} hidden={!open}>
+          {items.map((line) => itemRow(line, lines.findIndex((l) => l.identity === line.identity)))}
+          <div className="add">
+            <label className="label muted" htmlFor={'add-' + dept} style={{ gridColumn: '1 / -1' }}>
+              Tilføj vare til {title}
+            </label>
+            <input
+              id={'add-' + dept}
+              data-add={dept}
+              type="text"
+              placeholder="fx citroner"
+              autoComplete="off"
+              aria-describedby={'adderr-' + dept}
+              aria-invalid={addErrors[dept] || undefined}
+              value={addValues[dept] || ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                setAddValues((prev) => ({ ...prev, [dept]: v }));
+                if (addErrors[dept]) setAddErrors((prev) => ({ ...prev, [dept]: false }));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void addExtra(dept);
+                }
+              }}
+            />
+            <button
+              type="button"
+              data-addbtn={dept}
+              disabled={pending}
+              aria-label={'Tilføj vare til ' + title}
+              onClick={() => void addExtra(dept)}
+            >
+              <ArrowIcon />
+            </button>
+            <p className="err" id={'adderr-' + dept} style={{ gridColumn: '1 / -1' }} hidden={!addErrors[dept]}>
+              Skriv et varenavn, før du tilføjer.
+            </p>
+          </div>
         </div>
       </section>
     );
   }
-
-  const groupsContent: ReactNode = kombi ? (
-    <div className="groups groups--split">{groups.map(groupBlock)}</div>
-  ) : (
-    groups.map(groupBlock)
-  );
 
   const chipNode: ReactNode = showResult ? (
     <span className="chip" data-tone={resultChip.tone}>
@@ -456,40 +501,96 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
 
   return (
     <>
-      <section className="emptyweek" data-when="new" aria-labelledby="emptyTitle">
-        <h2 className="h2" id="emptyTitle">
-          Ingen indkøbsliste endnu.
-        </h2>
-        <p>
-          <span data-bind="week">Uge {state.week}</span> er ikke startet. Vælg butikker og hent ugens tilbud ind — så
-          bliver listen lavet af de retter, du låser.
-        </p>
-        <a className="btn btn--ink" href="/uge/start">
-          Start ugen
-        </a>
-      </section>
+      {!shopping.locked ? (
+        <section className="emptyweek" aria-labelledby="emptyTitle">
+          <h2 className="h2" id="emptyTitle">
+            Ingen indkøbsliste endnu.
+          </h2>
+          <p>
+            Uge {data.week} ({data.year}) er ikke låst. Vælg aftener og egne retter i ugestarten, og
+            lås ugen — så bliver listen et fast snapshot, du kan tage med i butikken.
+          </p>
+          <a className="btn btn--ink" href={weekPath(data.household.id, data.year, data.week)}>
+            Start ugen
+          </a>
+        </section>
+      ) : null}
 
-      <div className="split" data-when="started">
+      <div className="split" hidden={!shopping.locked}>
         <section aria-labelledby="listTitle">
+          {shopping.changedPlan ? (
+            <div className="rec__notice" role="status" style={{ marginBottom: 'var(--s5)' }}>
+              <p className="label">Madplanen er ændret</p>
+              <p>
+                Indkøbslisten er fra da ugen blev låst. Dine kryds og ekstra varer er bevaret — tryk
+                for at opdatere listen ud fra den aktuelle madplan.
+              </p>
+              <p>
+                <button
+                  type="button"
+                  className="btn btn--ink btn--small"
+                  disabled={pending}
+                  aria-busy={pending || undefined}
+                  onClick={() => void refreshList()}
+                >
+                  {pending ? 'Opdaterer …' : 'Opdatér indkøbslisten'}
+                </button>
+              </p>
+            </div>
+          ) : null}
           <div className="basket reveal">
             <div className="basket__line">
               <h2 className="label" id="listTitle">
-                Indkøbsliste · <span data-bind="store-full">{STORES[state.store].full}</span>
+                Indkøbsliste · <span data-bind="store-full">{STORES[storeKey].full}</span>
               </h2>
               <p className="label">
-                <span id="bCount">{inBasketItems.length}</span> af <span id="bAll">{allItems.length}</span> varer i
+                <span id="bCount">{shopping.checkedCount}</span> af <span id="bAll">{lines.length}</span> varer i
                 kurven
               </p>
             </div>
             <p className="basket__sum">
-              <span id="bSum">{fmt(basketSum)}</span> <small>KR</small>
+              <span id="bSum">{basketSumText}</span> <small>KR</small>
             </p>
-            <div className="bar" id="bBar" role="presentation" style={cssVars({ '--p': allItems.length ? inBasketItems.length / allItems.length : 0 })}>
+            <p className="label muted">
+              Samlet pris for hele listen: {totalText} kr · {shopping.unknownCount} linje
+              {shopping.unknownCount === 1 ? '' : 'r'} med ukendt pris
+            </p>
+            <div
+              className="bar"
+              id="bBar"
+              role="presentation"
+              style={cssVars({ '--p': lines.length ? shopping.checkedCount / lines.length : 0 })}
+            >
               <i></i>
             </div>
           </div>
           <div id="groups" className="groups">
-            {groupsContent}
+            {itemLines.length > 0 ? (
+              <section className="dept dept--pantry" key="madplan">
+                <h3 style={{ margin: 0 }}>
+                  <button
+                    type="button"
+                    className="dept__head"
+                    data-toggle="madplan"
+                    aria-expanded={!closed.madplan}
+                    aria-controls="g-madplan"
+                    onClick={() => toggleDept('madplan')}
+                  >
+                    <span className="od-field">
+                      <span className="dept__name">Madplan</span>
+                      <span className="label muted">
+                        {itemLines.filter((it) => it.checked).length} af {itemLines.length} i kurven
+                      </span>
+                    </span>
+                    <ChevronIcon />
+                  </button>
+                </h3>
+                <div id="g-madplan" hidden={!!closed.madplan}>
+                  {itemLines.map((line) => itemRow(line, lines.findIndex((l) => l.identity === line.identity)))}
+                </div>
+              </section>
+            ) : null}
+            {Object.keys(DEPTS).map((dept) => extraDeptGroup(dept))}
             <section className="dept dept--pantry">
               <h3 style={{ margin: 0 }}>
                 <button
@@ -527,7 +628,7 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
           <div className="od-stack">
             <div className="receipt__meta">
               <p className="label muted">Kvitteringsafstemning</p>
-              <a className="link receipt__back" href="/">
+              <a className="link receipt__back" href={`/?husstand=${encodeURIComponent(data.household.id)}&aar=${data.year}&uge=${data.week}`}>
                 Se ugens retter <ArrowIcon />
               </a>
             </div>
@@ -577,16 +678,12 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
                 e.target.value = '';
               }}
             />
-            <button
-              type="button"
-              className="link"
-              id="demoBon"
-              onClick={() => startBon(null)}
-            >
+            <button type="button" className="link" id="demoBon" onClick={() => startBon(null)}>
               Brug eksempel-bon fra Lidl <ArrowIcon />
             </button>
             <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
-              Ingen bon scannet endnu. Upload ugens kvittering for at se, hvor meget der gik til madplanen.
+              Ingen bon scannet endnu. Upload ugens kvittering for at se, hvor meget der gik til
+              madplanen. Eksempel-bonen er prototype-data (manuel rigtig bon kommer i #28).
             </p>
           </div>
 
@@ -645,7 +742,7 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
 
               <div>
                 <p className="label muted" style={{ paddingBottom: 8 }}>
-                  Allokering · 14 varelinjer
+                  Allokering · {bonLines.length} varelinjer
                 </p>
                 <p className="line__sub line__sub--sum" id="discSummary">
                   {paint.summary}
@@ -715,7 +812,8 @@ export function ShoppingView({ seed }: { seed: WeekState }) {
                 </p>
               </div>
               <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
-                Demo (prototype): linjerne er eksempel-data for Lidl Silkeborg — en uploadet fil bliver vist, men ikke aflæst.
+                Demo (prototype): linjerne er eksempel-data for Lidl Silkeborg — en uploadet fil bliver
+                vist, men ikke aflæst. Manuel rigtig bon kommer i #28.
               </p>
               <button
                 type="button"

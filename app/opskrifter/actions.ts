@@ -8,7 +8,7 @@
 'use server';
 
 import { OwnershipError, migrate, withHousehold } from '../../lib/db';
-import { isoWeekAndYear } from '../../lib/import/browserstate';
+import { chooseRecipeForDayCore } from '../../lib/live-plan-store';
 import {
   currentHouseholdId,
   formToNewRecipe,
@@ -367,87 +367,36 @@ export async function deleteOwnRecipe(id: string): Promise<DeleteOwnRecipeResult
   }
 }
 
-/* ───────── “Vælg til dag” (#24 round 3 BLOCKER 2) ───────── */
+/* ───────── “Vælg til dag” (#24 round 3, all seven days in #26) ───────── */
 
-/* The four plan days, in the prototype's slot order (DISHES id 1-4):
-   man=1, tir=2, tor=3, fre=4. The slot is the week_items uniqueness key
-   (week_id, kind, slot), so one recipe per day is enforced by an update
-   of the existing row instead of a duplicate insert. */
-const DAY_SLOTS: Record<string, number> = { man: 1, tir: 2, tor: 3, fre: 4 };
-
-const DAY_INVALID = 'Vælg en dag: mandag, tirsdag, torsdag eller fredag.';
-
-/* Write the choice as a real week_items row for the current ISO week,
-   creating the week row first when needed. The dish name rides in the
-   payload JSON because week_items has no name column; recipe_id holds
-   the own recipe's id. The caller may only present the choice as made
-   after this returns ok — the row is the choice, nothing is promised
-   before it is written. */
+/* The day selector and server validation support all seven ISO weekdays.
+   Stored slots stay man=1, tir=2, tor=3, fre=4; ons/lør/søn take 5–7 and
+   chronological ordering comes from the weekday list, never slot numbers.
+   The write itself goes through the shared durable plan store so the
+   /opskrifter selector and the /uge/start flow use one plan system. */
 export async function chooseRecipeForDay(
   recipeId: string,
   dayKey: string,
+  ...forged: unknown[]
 ): Promise<ChooseRecipeForDayResult> {
-  const wantedId = typeof recipeId === 'string' ? recipeId.trim() : '';
-  if (!wantedId) {
-    return { ok: false, fieldErrors: { id: NOT_FOUND } };
+  /* The household is server-selected; any client-supplied options payload
+     (including a householdId) is rejected outright. */
+  if (forged.length > 0) {
+    return { ok: false, fieldErrors: { household: HOUSEHOLD_NOT_FOUND } };
   }
-  const day = typeof dayKey === 'string' ? dayKey.trim().toLowerCase() : '';
-  const slot = DAY_SLOTS[day];
-  if (!slot) {
-    return { ok: false, fieldErrors: { day: DAY_INVALID } };
+  const result = await chooseRecipeForDayCore(recipeId, dayKey);
+  if (!result.ok) {
+    const mapped: OwnRecipeFieldErrors = {};
+    const fe = result.fieldErrors;
+    if (fe.household) mapped.household = fe.household;
+    if (fe.day) mapped.day = fe.day;
+    if (fe.week) mapped.form = fe.week;
+    if (fe.recipe) {
+      if (fe.recipe.includes('Eksempelskitse')) mapped.form = fe.recipe;
+      else mapped.id = fe.recipe;
+    }
+    if (fe.form) mapped.form = fe.form;
+    return { ok: false, fieldErrors: mapped };
   }
-
-  try {
-    migrate();
-    const householdId = currentHouseholdId();
-    if (!householdId) {
-      return { ok: false, fieldErrors: { household: HOUSEHOLD_NOT_FOUND } };
-    }
-    const scope = withHousehold(householdId);
-    /* Scoped lookup: another household's recipe throws OwnershipError and
-       is mapped to the same generic message below — never leaked. */
-    const recipe = scope.ownRecipes.getById(wantedId);
-    if (!recipe) {
-      return { ok: false, fieldErrors: { id: NOT_FOUND } };
-    }
-    if (isExampleDraftForm(rowToForm(recipe))) {
-      /* An example sketch is never chosen as a real dish for a day. */
-      return {
-        ok: false,
-        fieldErrors: { form: 'Eksempelskitser kan ikke vælges til en dag.' },
-      };
-    }
-
-    const { year, week } = isoWeekAndYear(new Date());
-    const weekRow =
-      scope.weeks.getByYearWeek(year, week) ?? scope.weeks.create({ year, week_number: week });
-
-    const fields = {
-      day_key: day,
-      recipe_id: recipe.id,
-      position: slot - 1,
-      payload: JSON.stringify({ name: recipe.name, recipeId: recipe.id }),
-    };
-    const existing = scope.weekItems.getByWeekKindSlot(weekRow.id, 'dish', slot);
-    const item = existing
-      ? scope.weekItems.update(existing.id, fields)
-      : scope.weekItems.create({ week_id: weekRow.id, kind: 'dish', slot, ...fields });
-
-    return {
-      ok: true,
-      weekItem: {
-        id: item.id,
-        weekId: item.week_id,
-        dayKey: item.day_key,
-        slot: item.slot,
-        recipeId: item.recipe_id,
-        recipeName: recipe.name,
-      },
-    };
-  } catch (err) {
-    if (err instanceof OwnershipError) {
-      return { ok: false, fieldErrors: { form: NOT_FOUND } };
-    }
-    throw err;
-  }
+  return { ok: true, weekItem: result.weekItem };
 }

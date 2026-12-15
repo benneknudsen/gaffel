@@ -287,7 +287,7 @@ export function validateStep(step: number, ctx: WeekflowCtx): ValidationResult {
     if (ctx.weekStatus === 'locked') {
       return { ok: false, dayError: false, shopError: false, zipError: '', focus: null };
     }
-    const dayError = ctx.days.length < 3;
+    const dayError = ctx.days.length < 1;
     return {
       ok: !dayError,
       dayError,

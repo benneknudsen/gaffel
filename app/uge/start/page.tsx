@@ -1,24 +1,13 @@
-// Week start page (/uge/start): server component. The intro is static markup
-// ported verbatim from design/reference/ugestart.html's phead section.
-// Setup and offers are read server-side from the household's own records
-// (#25): setups.get() via withHousehold(id) and the offers that apply to
-// the planned weeks via offers.listValid() — the same table /tilbud reads,
-// so a removed offer cannot reappear in the plan path. The planned week
-// (round 3, fund 1) is the seed week's Monday..Sunday, never today: the
-// view plans weeks 45–47, so offers are fetched for that whole span and
-// the view filters/statuses them against the selected week. force-dynamic:
-// the page reads the database at request time, so the build never touches it.
-//
-// Round 3 (fund 2): the household is never picked by list index. With one
-// household it is used directly; with none, the neutral setup below is
-// used and nothing is read from a household; with several, only an
-// explicit ?husstand=<id> validated server-side via getHousehold() (see
-// resolveHouseholdSelection in lib/gaffel-weekflow) selects one —
-// otherwise a chooser is shown and the week-start view is not rendered.
+// Week start page (/uge/start): server component. Reads the selected
+// household's setup, own recipes, durable week plan and offers server-side
+// for an explicit ISO year/week (current Danish ISO week by default). The
+// #26 flow selects one or more nights and one own recipe per night — no AI
+// or offer is required, and no prototype seed/prices/localStorage fallback
+// reaches the view. force-dynamic: the page reads the database per request.
 
 import type { Metadata } from 'next';
 import type { CSSProperties } from 'react';
-import { WeekStartView } from '@/components/week-start-view';
+import { WeekStartView } from '../../../components/week-start-view';
 import {
   assertOwnership,
   getHousehold,
@@ -26,16 +15,31 @@ import {
   migrate,
   withHousehold,
   type Household,
-} from '@/lib/db';
-import { offerFromRecord } from '@/lib/tilbud/import';
+} from '../../../lib/db';
+import { offerFromRecord } from '../../../lib/tilbud/import';
 import {
   plannedWeekRange,
-  plannedWeeksRange,
   requestedHouseholdId,
   resolveHouseholdSelection,
   withRealOffers,
-} from '@/lib/gaffel-weekflow';
-import { seedWeek, type Setup } from '@/lib/gaffel-state';
+} from '../../../lib/gaffel-weekflow';
+import type { Setup, WeekState } from '../../../lib/gaffel-state';
+import type { StoreKey } from '../../../lib/gaffel-data';
+import { parseLiveWeekParams } from '../../../lib/live-page';
+import { loadLiveWeek } from '../../../lib/live-plan-store';
+import type {
+  ChoosePlanRecipeInput,
+  LockPlanWeekInput,
+  RemovePlanDishInput,
+  SavePlanSettingsInput,
+  WeekStartActions,
+} from '../../../lib/live-actions';
+import {
+  choosePlanRecipeBound,
+  lockPlanWeekBound,
+  removePlanDishBound,
+  savePlanSettingsBound,
+} from '../../../lib/live-plan-actions';
 
 export const metadata: Metadata = {
   title: '🐴 gaffel.',
@@ -82,9 +86,13 @@ const NEUTRAL_SETUP: Setup = {
 function HouseholdChooser({
   households,
   invalid,
+  year,
+  week,
 }: {
   households: readonly Household[];
   invalid: boolean;
+  year: number;
+  week: number;
 }) {
   return (
     <section className="wrap" aria-labelledby="ugeHouseholdTitle">
@@ -103,7 +111,9 @@ function HouseholdChooser({
       <ul>
         {households.map((household) => (
           <li key={household.id}>
-            <a href={`/uge/start?husstand=${encodeURIComponent(household.id)}`}>
+            <a
+              href={`/uge/start?husstand=${encodeURIComponent(household.id)}&aar=${year}&uge=${week}`}
+            >
               {household.name}
             </a>
           </li>
@@ -128,8 +138,8 @@ function WeekStartIntro() {
         </span>
       </h1>
       <p className="phead__lead fade" style={cssVars({ '--i': 4 })}>
-        Vælg aftener og butikker. gaffel bruger de tilbud, du har hentet ind, og foreslår fire retter — intet er låst,
-        før du siger til.
+        Vælg aftener og dine egne retter. gaffel bruger de tilbud, du har hentet ind, hvis du vil
+        se priser — intet er låst, før du siger til.
       </p>
     </section>
   );
@@ -141,18 +151,75 @@ export default async function Page({ searchParams }: PageProps = {}) {
   const sp = (await searchParams) || {};
   const requested = sp.husstand;
   const selection = resolveHouseholdSelection(households, requested, getHousehold);
+  const { year, week } = parseLiveWeekParams(sp);
 
   if (selection.kind === 'choose') {
     return (
       <main id="main">
         <script dangerouslySetInnerHTML={{ __html: "document.documentElement.classList.add('js')" }} />
         <WeekStartIntro />
-        <HouseholdChooser households={households} invalid={requestedHouseholdId(requested).length > 0} />
+        <HouseholdChooser
+          households={households}
+          invalid={requestedHouseholdId(requested).length > 0}
+          year={year}
+          week={week}
+        />
+      </main>
+    );
+  }
+
+  if (selection.kind === 'none') {
+    return (
+      <main id="main">
+        <script dangerouslySetInnerHTML={{ __html: "document.documentElement.classList.add('js')" }} />
+        <WeekStartIntro />
+        <section className="wrap" aria-labelledby="ugeNoHouseholdTitle">
+          <div className="pick__none">
+            <h2 className="h2" id="ugeNoHouseholdTitle">
+              Ingen husstand endnu
+            </h2>
+            <p>
+              Opsæt jeres husstand og skriv mindst én egen opskrift, så kan I vælge retter til ugens
+              aftener og låse ugen.
+            </p>
+            <p style={{ marginTop: 'var(--s4)' }}>
+              <a className="btn btn--ink btn--small" href="/setup">
+                Opsæt husstanden
+              </a>
+            </p>
+          </div>
+        </section>
       </main>
     );
   }
 
   const selected = selection.kind === 'selected' ? selection.household : null;
+  const boundHouseholdId = selected ? selected.id : '';
+
+  /* Actions close over the household selected by this server render; the
+     client payload never carries a household id. */
+  async function savePlanSettings(input: SavePlanSettingsInput) {
+    'use server';
+    return savePlanSettingsBound(boundHouseholdId, input);
+  }
+  async function choosePlanRecipe(input: ChoosePlanRecipeInput) {
+    'use server';
+    return choosePlanRecipeBound(boundHouseholdId, input);
+  }
+  async function removePlanDish(input: RemovePlanDishInput) {
+    'use server';
+    return removePlanDishBound(boundHouseholdId, input);
+  }
+  async function lockPlanWeek(input: LockPlanWeekInput) {
+    'use server';
+    return lockPlanWeekBound(boundHouseholdId, input);
+  }
+  const actions: WeekStartActions = {
+    savePlanSettings,
+    choosePlanRecipe,
+    removePlanDish,
+    lockPlanWeek,
+  };
   const scope = selected ? withHousehold(selected.id) : null;
   const saved = scope ? scope.setups.get() : null;
   if (saved && selected) assertOwnership(selected.id, saved);
@@ -173,22 +240,32 @@ export default async function Page({ searchParams }: PageProps = {}) {
       }
     : { ...NEUTRAL_SETUP };
 
-  /* The planned week (round 3, fund 1): the seed week's Monday..Sunday
-     from its week number + ISO week-year — historical weeks included.
-     Offers are fetched for the whole plannable span (weeks 45–47) so the
-     view can switch weeks; the view filters and statuses them against
-     the selected week. Status is measured against the planned week,
-     never today. */
-  const plannedState = seedWeek(46, setup);
-  const plannedRange = plannedWeekRange(plannedState.week);
-  const fetchRange = plannedWeeksRange();
+  const live = loadLiveWeek(selected!.id, year, week);
+
+  /* A neutral WeekState shell carries only the live week number/status/offers
+     for the ported weekflow helpers; it never carries seed prices. The
+     exact legacy call plannedWeekRange(plannedState.week) is replaced with
+     the explicit ISO year below so weeks around New Year stay exact. */
+  const plannedState: WeekState = {
+    week: live.week,
+    weekStatus: live.status,
+    days: live.days,
+    stores: live.stores,
+    offers: {},
+    store: live.store as StoreKey,
+    pick: {},
+    recipe: {},
+    lock: {},
+    kept: {},
+    checked: [],
+    extra: [],
+    news: '',
+  };
+  const plannedRange = plannedWeekRange(plannedState.week, live.year);
+  const fetchRange = plannedWeekRange(live.week, live.year);
   const offers = scope
     ? scope.offers.listValid(fetchRange.from, fetchRange.to).map(offerFromRecord)
     : [];
-
-  /* The seed week's demo flyers are replaced by the same server-read,
-     validated offers step 03 lists, so no demo offer reaches the plan
-     path even on first render (#25 round 2). */
   const seed = withRealOffers(plannedState, offers, plannedRange);
 
   return (
@@ -202,6 +279,10 @@ export default async function Page({ searchParams }: PageProps = {}) {
         offers={offers}
         householdId={selected ? selected.id : null}
         householdCount={households.length}
+        live={live}
+        year={live.year}
+        week={live.week}
+        actions={actions}
       />
     </main>
   );
