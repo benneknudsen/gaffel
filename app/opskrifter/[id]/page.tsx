@@ -22,6 +22,10 @@ import {
   rowToForm,
   type OwnRecipeForm,
 } from '@/lib/opskrifter/mapping';
+import {
+  assessRecipeAllergens,
+  parseSelectedAllergens,
+} from '@/lib/opskrifter/allergen-policy';
 
 export const metadata: Metadata = {
   title: 'Rediger opskrift · gaffel.',
@@ -81,11 +85,14 @@ export default async function Page({ params }: PageProps) {
     );
   }
 
+  const scope = withHousehold(householdId);
+  const selectedAllergens = parseSelectedAllergens(scope.setups.get()?.allergens ?? '[]');
   let initial: OwnRecipeForm | null = null;
+  let initialAllergen = null;
   if (!isNew) {
     let row: OwnRecipeRecord | null = null;
     try {
-      row = withHousehold(householdId).ownRecipes.getById(id);
+      row = scope.ownRecipes.getById(id);
     } catch (err) {
       if (err instanceof OwnershipError) {
         notFound();
@@ -96,6 +103,7 @@ export default async function Page({ params }: PageProps) {
       notFound();
     }
     initial = rowToForm(row);
+    initialAllergen = assessRecipeAllergens(row.ingredients_json, selectedAllergens);
   }
 
   const example = isExampleDraftForm(initial);
@@ -134,7 +142,11 @@ export default async function Page({ params }: PageProps) {
             </p>
           </div>
         ) : (
-          <RecipeEditor initial={initial} />
+          <RecipeEditor
+            initial={initial}
+            selectedAllergens={selectedAllergens}
+            initialAllergen={initialAllergen}
+          />
         )}
       </div>
     </main>

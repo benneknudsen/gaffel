@@ -82,6 +82,10 @@ export function WeekOverview({
   const startHref = `/uge/start?${weekHref(data.household.id, data.year, data.week)}`;
   const shopHref = `/indkoeb?${weekHref(data.household.id, data.year, data.week)}`;
   const otherStoreHrefs = (['lidl', 'rema', 'kombi'] as const).filter((s) => s !== data.store);
+  const allergenWarnings = [
+    ...data.allergen.conflicts.map((item) => ({ ...item, kind: 'conflict' as const })),
+    ...data.allergen.unknowns.map((item) => ({ ...item, kind: 'unknown' as const })),
+  ];
 
   async function changeStore(next: StoreKey) {
     if (pending || next === data.store) return;
@@ -240,6 +244,34 @@ export function WeekOverview({
           </div>
         </div>
       </section>
+
+      {data.allergen.selectedAllergens.length > 0 && allergenWarnings.length > 0 ? (
+        <section className="wrap" aria-label="Allergenadvarsler" style={{ marginTop: 'var(--s5)' }}>
+          <div
+            className="rec__notice"
+            role={data.allergen.blockedLock ? 'alert' : 'status'}
+            data-allergen-panel={data.allergen.blockedLock ? 'conflict' : 'unknown'}
+          >
+            <p className="label">
+              {data.allergen.blockedLock
+                ? 'Konflikt med husstandens valgte allergen'
+                : 'Ukendt allergenstatus — manuel kontrol påkrævet'}
+            </p>
+            <ul>
+              {allergenWarnings.map((item) => (
+                <li key={`${item.kind}-${item.dayKey}-${item.recipeId}`}>
+                  <strong>{dayDef(item.dayKey).full} · {item.recipeName}:</strong> {item.warning}
+                </li>
+              ))}
+            </ul>
+            <p className="mononote">
+              Valgte allergener: {data.allergen.selectedAllergens.join(', ')}. gaffel kan ikke afgøre
+              produktets faktiske indhold eller risiko for krydskontaminering — kontrollér altid
+              varedeklarationen.
+            </p>
+          </div>
+        </section>
+      ) : null}
 
       <section className="wrap" aria-label="Ugens nøgletal">
         <div className="stats">

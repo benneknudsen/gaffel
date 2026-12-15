@@ -6,7 +6,7 @@
 // prototype seed. Lock/refresh/reorder run inside one immediate SQLite
 // transaction.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   OwnershipError,
   assertOwnership,
@@ -17,12 +17,18 @@ import {
   withHousehold,
   type NewWeekItem,
   type OfferRecord,
+  type OwnRecipeRecord,
   type SetupRecord,
   type WeekItemRecord,
   type WeekRecord,
 } from './db';
 import type { Setup } from './gaffel-state';
 import { rowToForm, isExampleDraftForm, type OwnIngredient } from './opskrifter/mapping';
+import {
+  assessRecipeAllergens,
+  parseSelectedAllergens,
+  type AllergenAssessment,
+} from './opskrifter/allergen-policy';
 import { offerFromRecord } from './tilbud/import';
 import { isoWeekAndYear, type Offer } from './tilbud/model';
 import {
@@ -66,6 +72,7 @@ export interface LiveRecipeOption {
   minutes: number;
   ingredients: LiveRecipeIngredient[];
   example: boolean;
+  allergen: AllergenAssessment;
 }
 
 export interface LiveDishView {
@@ -80,6 +87,7 @@ export interface LiveDishView {
   example: boolean;
   priceOre: number | null;
   price: LinePrice | null;
+  allergen: AllergenAssessment;
 }
 
 export interface LiveShoppingLine {
@@ -117,6 +125,30 @@ export interface LivePlanPricing {
   unknownCount: number;
 }
 
+export interface LiveAllergenDishWarning {
+  dayKey: WeekdayKey;
+  recipeId: string;
+  recipeName: string;
+  warning: string;
+}
+
+export interface LiveAllergenLoad {
+  selectedAllergens: string[];
+  conflicts: LiveAllergenDishWarning[];
+  unknowns: LiveAllergenDishWarning[];
+  blockedLock: boolean;
+  blockedRefresh: boolean;
+  requiresLockConfirmation: boolean;
+  requiresRefreshConfirmation: boolean;
+  lockFingerprint: string | null;
+  refreshFingerprint: string | null;
+}
+
+export interface AllergenConfirmationInput {
+  confirmed: boolean;
+  fingerprint: string;
+}
+
 export interface LiveWeekLoad {
   household: { id: string; name: string };
   setup: LiveSetup;
@@ -134,6 +166,7 @@ export interface LiveWeekLoad {
   plannedPricing: LivePlanPricing;
   shopping: LiveShoppingState;
   today: string;
+  allergen: LiveAllergenLoad;
 }
 
 export interface LiveFieldErrors {
@@ -143,6 +176,7 @@ export interface LiveFieldErrors {
   recipe?: string;
   shopping?: string;
   form?: string;
+  allergen?: string;
 }
 
 export interface ChosenWeekItem {
@@ -262,6 +296,7 @@ function resolveHouseholdId(householdId: unknown): string | null {
 
 function recipeOptionFromForm(
   form: ReturnType<typeof rowToForm>,
+  allergen: AllergenAssessment,
 ): LiveRecipeOption | null {
   if (!form.id) return null;
   return {
@@ -275,6 +310,7 @@ function recipeOptionFromForm(
       unit: ing.unit,
     })),
     example: isExampleDraftForm(form),
+    allergen,
   };
 }
 
@@ -288,6 +324,189 @@ function recipeInputFor(rec: LiveRecipeOption) {
       unit: ing.unit,
     })),
   };
+}
+
+interface AllergenDishEntry {
+  dayKey: WeekdayKey;
+  dish: WeekItemRecord | undefined;
+  recipe: OwnRecipeRecord | null;
+  recipeName: string;
+  assessment: AllergenAssessment | null;
+}
+
+function normalizeStatusValue(value: unknown): WeekStatus {
+  return value === 'new' || value === 'draft' || value === 'locked' ? value : 'new';
+}
+
+/* One server-side evaluation path shared by reads, choose/swap, lock and
+   refresh. It always reads the latest saved setup allergens and the latest
+   persisted recipe row through the household scope, never client data. */
+function collectWeekAllergenEntries(
+  scope: ReturnType<typeof withHousehold>,
+  householdId: string,
+  days: readonly WeekdayKey[],
+  items: readonly WeekItemRecord[],
+  selectedAllergens: readonly string[],
+): AllergenDishEntry[] {
+  const dishByDay = new Map<WeekdayKey, WeekItemRecord>();
+  for (const item of items) {
+    if (item.kind === 'dish' && isWeekdayKey(item.day_key) && !dishByDay.has(item.day_key)) {
+      dishByDay.set(item.day_key, item);
+    }
+  }
+  return days.map((dayKey) => {
+    const dish = dishByDay.get(dayKey);
+    if (!dish) {
+      return { dayKey, dish: undefined, recipe: null, recipeName: '', assessment: null };
+    }
+    let recipe: OwnRecipeRecord | null = null;
+    try {
+      recipe = scope.ownRecipes.getById(dish.recipe_id);
+    } catch (err) {
+      if (!(err instanceof OwnershipError)) throw err;
+      recipe = null;
+    }
+    if (recipe) assertOwnership(householdId, recipe);
+    if (!recipe) {
+      const payload = parseJsonRecord(dish.payload);
+      const name = typeof payload.name === 'string' ? payload.name : '';
+      return { dayKey, dish, recipe: null, recipeName: name, assessment: null };
+    }
+    const form = rowToForm(recipe);
+    const example = isExampleDraftForm(form);
+    const assessment = example
+      ? null
+      : assessRecipeAllergens(recipe.ingredients_json, selectedAllergens);
+    return {
+      dayKey,
+      dish,
+      recipe,
+      recipeName: form.name || recipe.name,
+      assessment,
+    };
+  });
+}
+
+function allergenWarnings(
+  entries: readonly AllergenDishEntry[],
+  decision: 'conflict' | 'unknown',
+): LiveAllergenDishWarning[] {
+  const out: LiveAllergenDishWarning[] = [];
+  for (const entry of entries) {
+    if (!entry.assessment || entry.assessment.decision !== decision) continue;
+    out.push({
+      dayKey: entry.dayKey,
+      recipeId: entry.dish?.recipe_id ?? entry.recipe?.id ?? '',
+      recipeName: entry.recipeName,
+      warning: entry.assessment.warning ?? '',
+    });
+  }
+  return out;
+}
+
+function buildAllergenFingerprint(
+  kind: 'lock' | 'refresh',
+  input: {
+    householdId: string;
+    year: number;
+    week: number;
+    status: WeekStatus;
+    days: readonly WeekdayKey[];
+    selectedAllergens: readonly string[];
+    entries: readonly AllergenDishEntry[];
+  },
+): string {
+  const payload = {
+    kind,
+    householdId: input.householdId,
+    year: input.year,
+    week: input.week,
+    status: input.status,
+    days: [...input.days],
+    selectedAllergens: input.selectedAllergens
+      .map((a) => a.trim().toLowerCase())
+      .filter(Boolean)
+      .sort(),
+    dishes: input.entries
+      .filter((entry) => entry.dish)
+      .map((entry) => ({
+        dayKey: entry.dayKey,
+        recipeId: entry.dish?.recipe_id ?? '',
+        recipeName: entry.recipe?.name ?? entry.recipeName,
+        updatedAt: entry.recipe?.updated_at ?? null,
+        ingredients: entry.recipe?.ingredients_json ?? null,
+      })),
+  };
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function parseAllergenConfirmation(
+  value: unknown,
+): AllergenConfirmationInput | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  if (rec.confirmed !== true) return null;
+  if (typeof rec.fingerprint !== 'string' || !rec.fingerprint.trim()) return null;
+  return { confirmed: true, fingerprint: rec.fingerprint };
+}
+
+function allergenBlockedMessage(
+  action: 'lock' | 'refresh',
+  conflicts: readonly LiveAllergenDishWarning[],
+): string {
+  const names = [...new Set(conflicts.map((c) => c.recipeName || 'retten'))];
+  if (action === 'lock') {
+    return `Kan ikke låse ugen: ${names.join(', ')} indeholder et valgt allergen. Fjern eller vælg en anden ret.`;
+  }
+  return `Kan ikke opdatere indkøbslisten: ${names.join(', ')} indeholder et valgt allergen. Fjern eller vælg en anden ret.`;
+}
+
+function allergenConfirmationMessage(action: 'lock' | 'refresh'): string {
+  return action === 'lock'
+    ? 'Bekræft manuelt, at du har kontrolleret ingredienser og varedeklaration for de ukendte retter, før ugen låses.'
+    : 'Bekræft manuelt, at du har kontrolleret ingredienser og varedeklaration for de ukendte retter, før indkøbslisten opdateres.';
+}
+
+/* One server-side allergen gate shared by lock and refresh: conflicts
+   always block; unknowns require a manual confirmation matching the
+   current fingerprint. Reads latest saved setup and persisted recipes. */
+function weekAllergenFailure(
+  action: 'lock' | 'refresh',
+  scope: ReturnType<typeof withHousehold>,
+  householdId: string,
+  input: { year: number; week: number; allergenConfirmation?: AllergenConfirmationInput },
+  weekRow: WeekRecord,
+  items: readonly WeekItemRecord[],
+  days: readonly WeekdayKey[],
+  selectedAllergens: readonly string[],
+): LiveMutationResult | null {
+  const allergenEntries = collectWeekAllergenEntries(
+    scope,
+    householdId,
+    days,
+    items,
+    selectedAllergens,
+  );
+  const conflicts = allergenWarnings(allergenEntries, 'conflict');
+  if (conflicts.length > 0) {
+    return fail('allergen', allergenBlockedMessage(action, conflicts));
+  }
+  const unknowns = allergenWarnings(allergenEntries, 'unknown');
+  if (selectedAllergens.length === 0 || unknowns.length === 0) return null;
+  const expected = buildAllergenFingerprint(action, {
+    householdId,
+    year: input.year,
+    week: input.week,
+    status: normalizeStatusValue(weekRow.status),
+    days,
+    selectedAllergens,
+    entries: allergenEntries,
+  });
+  const confirmation = parseAllergenConfirmation(input.allergenConfirmation);
+  if (!confirmation || confirmation.fingerprint !== expected) {
+    return fail('allergen', allergenConfirmationMessage(action));
+  }
+  return null;
 }
 
 function rowIdentity(row: WeekItemRecord): string {
@@ -325,10 +544,12 @@ function loadLiveWeekUnsafe(
   const stores = weekRow ? parseList(weekRow.stores) : defaultStoresForSetup(setup);
   const store = normalizeStoreChoice(weekRow?.store, stores);
 
+  const selectedAllergens = parseSelectedAllergens(setup.allergens);
   const recipeOptions: LiveRecipeOption[] = [];
   for (const row of scope.ownRecipes.list()) {
     assertOwnership(householdId, row);
-    const option = recipeOptionFromForm(rowToForm(row));
+    const assessment = assessRecipeAllergens(row.ingredients_json, selectedAllergens);
+    const option = recipeOptionFromForm(rowToForm(row), assessment);
     if (option) recipeOptions.push(option);
   }
   const recipeById = new Map(recipeOptions.map((r) => [r.id, r]));
@@ -390,6 +611,7 @@ function loadLiveWeekUnsafe(
       example: rec ? rec.example : false,
       priceOre,
       price,
+      allergen: rec?.allergen ?? assessRecipeAllergens([], []),
     };
   });
 
@@ -488,6 +710,39 @@ function loadLiveWeekUnsafe(
     today,
   };
 
+  const allergenEntries = collectWeekAllergenEntries(
+    scope,
+    householdId,
+    days,
+    items,
+    selectedAllergens,
+  );
+  const conflicts = allergenWarnings(allergenEntries, 'conflict');
+  const unknowns = allergenWarnings(allergenEntries, 'unknown');
+  const hasSelected = selectedAllergens.length > 0;
+  const blocked = conflicts.length > 0;
+  const canConfirm = hasSelected && !blocked;
+  const fingerprintInput = {
+    householdId,
+    year,
+    week,
+    status,
+    days,
+    selectedAllergens,
+    entries: allergenEntries,
+  };
+  const allergen: LiveAllergenLoad = {
+    selectedAllergens,
+    conflicts,
+    unknowns,
+    blockedLock: blocked,
+    blockedRefresh: blocked,
+    requiresLockConfirmation: canConfirm && unknowns.length > 0,
+    requiresRefreshConfirmation: canConfirm && unknowns.length > 0,
+    lockFingerprint: canConfirm ? buildAllergenFingerprint('lock', fingerprintInput) : null,
+    refreshFingerprint: canConfirm ? buildAllergenFingerprint('refresh', fingerprintInput) : null,
+  };
+
   return {
     household: { id: householdId, name: householdName },
     setup,
@@ -515,6 +770,7 @@ function loadLiveWeekUnsafe(
     },
     shopping,
     today,
+    allergen,
   };
 }
 
@@ -650,6 +906,11 @@ export async function choosePlanRecipe(input: {
     if (isExampleDraftForm(rowToForm(recipe))) {
       return fail('recipe', 'Eksempelskitser kan ikke vælges til en dag.');
     }
+    const selectedAllergens = parseSelectedAllergens(scope.setups.get()?.allergens ?? '[]');
+    const assessment = assessRecipeAllergens(recipe.ingredients_json, selectedAllergens);
+    if (assessment.blocked) {
+      return fail('allergen', assessment.warning ?? 'Retten indeholder et valgt allergen.');
+    }
 
     const db = getDb();
     let chosen: ChosenWeekItem | null = null;
@@ -739,6 +1000,7 @@ export async function lockPlanWeek(input: {
   householdId: string;
   year: number;
   week: number;
+  allergenConfirmation?: AllergenConfirmationInput;
 }): Promise<LiveMutationResult> {
   migrate();
   const householdId = resolveHouseholdId(input?.householdId);
@@ -759,13 +1021,32 @@ export async function lockPlanWeek(input: {
           return;
         }
         const items = scope.weekItems.list(weekRow.id);
-        if (weekRow.status === 'locked') {
-          alreadyLocked = true;
-          return;
-        }
         const days = normalizeDays(parseList(weekRow.days));
         if (days.length === 0) {
           failure = fail('day', DAY_NEEDED);
+          return;
+        }
+
+        /* Latest saved setup allergens and persisted recipe rows are read
+           inside the same transaction before any plan/snapshot write. */
+        const selectedAllergens = parseSelectedAllergens(scope.setups.get()?.allergens ?? '[]');
+        const allergenFailure = weekAllergenFailure(
+          'lock',
+          scope,
+          householdId,
+          input,
+          weekRow,
+          items,
+          days,
+          selectedAllergens,
+        );
+        if (allergenFailure) {
+          failure = allergenFailure;
+          return;
+        }
+
+        if (weekRow.status === 'locked') {
+          alreadyLocked = true;
           return;
         }
 
@@ -805,7 +1086,10 @@ export async function lockPlanWeek(input: {
             failure = fail('recipe', 'Eksempelskitser kan ikke indgå i en låst uge.');
             return;
           }
-          const rec = recipeOptionFromForm(form);
+          const rec = recipeOptionFromForm(
+            form,
+            assessRecipeAllergens(recipeRow.ingredients_json, selectedAllergens),
+          );
           if (!rec) {
             failure = fail('recipe', RECIPE_NOT_FOUND);
             return;
@@ -865,6 +1149,7 @@ export async function refreshShoppingList(input: {
   householdId: string;
   year: number;
   week: number;
+  allergenConfirmation?: AllergenConfirmationInput;
 }): Promise<LiveMutationResult> {
   migrate();
   const householdId = resolveHouseholdId(input?.householdId);
@@ -889,6 +1174,23 @@ export async function refreshShoppingList(input: {
         }
         const items = scope.weekItems.list(weekRow.id);
         const days = normalizeDays(parseList(weekRow.days));
+
+        const selectedAllergens = parseSelectedAllergens(scope.setups.get()?.allergens ?? '[]');
+        const allergenFailure = weekAllergenFailure(
+          'refresh',
+          scope,
+          householdId,
+          input,
+          weekRow,
+          items,
+          days,
+          selectedAllergens,
+        );
+        if (allergenFailure) {
+          failure = allergenFailure;
+          return;
+        }
+
         const dishByDay = new Map<WeekdayKey, WeekItemRecord>();
         for (const item of items) {
           if (item.kind === 'dish' && isWeekdayKey(item.day_key)) {
@@ -913,7 +1215,10 @@ export async function refreshShoppingList(input: {
           if (!recipeRow) continue;
           const form = rowToForm(recipeRow);
           if (isExampleDraftForm(form)) continue;
-          const rec = recipeOptionFromForm(form);
+          const rec = recipeOptionFromForm(
+            form,
+            assessRecipeAllergens(recipeRow.ingredients_json, selectedAllergens),
+          );
           if (rec) recipeInputs.push(recipeInputFor(rec));
         }
 

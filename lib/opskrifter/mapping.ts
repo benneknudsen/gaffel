@@ -296,6 +296,26 @@ export function rowToForm(row: OwnRecipeRecord): OwnRecipeForm {
    one. Stored sids absent from the form are deleted steps/ingredients
    and drop out with their data. A sid may only claim its stored entry
    once — a duplicate is treated as new. */
+/* #27: keep both the bound stored allergen and any new declaration supplied
+   with a contradictory free/unknown status, de-duplicated case-insensitively.
+   The policy splits comma-separated declarations itself. */
+function mergeDeclaredAllergens(stored: string, supplied: string): string {
+  if (!supplied) return stored;
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const source of [stored, supplied]) {
+    for (const raw of source.split(/[,;]/)) {
+      const token = raw.trim();
+      if (!token) continue;
+      const key = token.toLowerCase().replace(/\s+/g, ' ');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parts.push(token);
+    }
+  }
+  return parts.join(', ');
+}
+
 function mergeIngredients(
   ingredients: readonly OwnIngredient[],
   rawBySid: ReadonlyMap<string, Record<string, unknown>>,
@@ -320,13 +340,26 @@ function mergeIngredients(
     out.unit = ing.unit;
     const allergenStatus = normalizeAllergenStatus(ing.allergenStatus);
     out.allergenStatus = allergenStatus;
-    const allergen = typeof ing.allergen === 'string' ? ing.allergen.trim() : '';
+    const suppliedAllergen = typeof ing.allergen === 'string' ? ing.allergen.trim() : '';
     const storedAllergen =
       matched && typeof matched.allergen === 'string' ? matched.allergen.trim() : '';
-    if (allergen) {
-      out.allergen = allergen;
-    } else if (allergenStatus === 'indeholder' && storedAllergen) {
-      out.allergen = storedAllergen;
+    /* #27: a contradictory free/unknown flag from a client must not erase a
+       known saved allergen for the same sid, even when the client supplies a
+       different declaration. The stored allergen always survives; any newly
+       supplied declaration is kept alongside it so a new conflict is not
+       hidden either. An explicit 'indeholder' declaration may still correct
+       the stored allergen. The policy then sees every conflict and
+       warns/blocks instead of silently upgrading the ingredient. */
+    let nextAllergen: string;
+    if (allergenStatus === 'indeholder') {
+      nextAllergen = suppliedAllergen || storedAllergen;
+    } else if (storedAllergen) {
+      nextAllergen = mergeDeclaredAllergens(storedAllergen, suppliedAllergen);
+    } else {
+      nextAllergen = suppliedAllergen;
+    }
+    if (nextAllergen) {
+      out.allergen = nextAllergen;
     } else {
       delete out.allergen;
     }
