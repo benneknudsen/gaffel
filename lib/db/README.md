@@ -13,8 +13,16 @@ Server-side SQLite-fundament (issue #21). **Importér kun fra `lib/db/index.ts`*
    Opslag på en fremmed husstands række kaster `OwnershipError` (i modsætning
    til `null` for "findes ikke"), så import kan skelne fremmed ejerskab fra
    ugyldigt data.
-3. `migrate()` kan kaldes fra en route handler eller et script uden kørende
-   Next-server. Idempotent: anden kørsel giver `applied: []`.
+3. `migrate()` i `lib/db/migrate.ts` er den eneste migrationsmotor og kan
+   kaldes fra en route handler eller et script uden kørende Next-server.
+   `npm run db:migrate` (`scripts/db-migrate.mjs`) er en tynd CLI-indgang over
+   samme funktion — ingen egen SQL-løkke, versionskontrol eller backfill.
+   Begge anvender `db/migrations/*.sql` numerisk i én immediate-transaktion pr.
+   fil (med gentaget versionskontrol) og derefter engangs-backfillen; idempotent:
+   anden kørsel giver `applied: []`. Ved fejl rulles den aktuelle fil og dens
+   versionsrække tilbage, tidligere filer består, og en rettet fil kan genkøres;
+   appen får fejlen kastet, mens CLI'en skriver `db:migrate failed: …` til
+   stderr og afslutter med exit 1 (exit 0 ved succes).
 4. Typerne `Household`, `SetupRecord`, `WeekRecord`, `WeekItemRecord`,
    `OwnRecipeRecord`, `OfferRecord` og `OfferTombstoneRecord` er eksporterede
    og navngivne — annotér form-state med dem i stedet for at inferere. Det

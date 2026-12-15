@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   OwnershipError,
@@ -15,12 +17,190 @@ import {
 import { schema } from '../lib/db/schema';
 
 const tempDirs: string[] = [];
+const projectRoot = process.cwd();
 let dbPath = '';
 
 function freshDbPath(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaffel-db-test-'));
   tempDirs.push(dir);
   return path.join(dir, 'test.db');
+}
+
+function sqlFileSort(a: string, b: string): number {
+  const left = /^(\d+)/.exec(a);
+  const right = /^(\d+)/.exec(b);
+  return (
+    (left ? Number(left[1]) : Number.MAX_SAFE_INTEGER) -
+      (right ? Number(right[1]) : Number.MAX_SAFE_INTEGER) ||
+    a.localeCompare(b)
+  );
+}
+
+function listSqlMigrationVersions(
+  dir = path.join(projectRoot, 'db', 'migrations'),
+): string[] {
+  return fs
+    .readdirSync(dir)
+    .filter((file) => file.endsWith('.sql'))
+    .sort(sqlFileSort)
+    .map((file) => file.replace(/\.sql$/, ''));
+}
+
+function parseCliOutput(stdout: string): {
+  applied?: string[];
+  skipped?: string[];
+} {
+  const parsed: { applied?: string[]; skipped?: string[] } = {};
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^(applied|skipped): (.*)$/.exec(line.trim());
+    if (!match) continue;
+    parsed[match[1] as 'applied' | 'skipped'] = JSON.parse(match[2]) as string[];
+  }
+  return parsed;
+}
+
+function runCli(dbFile: string, cwd = projectRoot) {
+  const result = spawnSync(
+    process.execPath,
+    [path.join(projectRoot, 'scripts', 'db-migrate.mjs')],
+    {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GFAFFEL_DB_PATH: dbFile },
+    },
+  );
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    ...parseCliOutput(result.stdout),
+  };
+}
+
+function readSqlite<T>(
+  dbFile: string,
+  reader: (sqlite: Database.Database) => T,
+): T {
+  const sqlite = new Database(dbFile, { readonly: true });
+  try {
+    return reader(sqlite);
+  } finally {
+    sqlite.close();
+  }
+}
+
+function readDbState(dbFile: string) {
+  return readSqlite(dbFile, (sqlite) => {
+    const schema = sqlite
+      .prepare(
+        "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+      )
+      .all() as Array<{ type: string; name: string; sql: string | null }>;
+    const migrations = sqlite
+      .prepare('SELECT version, applied_at FROM _migrations ORDER BY version')
+      .all() as Array<{ version: string; applied_at: string }>;
+    return { schema, migrations, versions: migrations.map((row) => row.version) };
+  });
+}
+
+function tableExists(dbFile: string, table: string): boolean {
+  return readSqlite(dbFile, (sqlite) => {
+    const row = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(table);
+    return row !== undefined;
+  });
+}
+
+function readOffersForHouseholdNames(dbFile: string) {
+  return readSqlite(dbFile, (sqlite) =>
+    sqlite
+      .prepare(
+        `SELECT h.name AS household, o.store, o.item_key, o.label, o.price_ore,
+                o.valid_from, o.valid_to, o.imported_at, o.source, o.source_id,
+                o.provenance, o.raw_json
+           FROM offers o
+           JOIN households h ON h.id = o.household_id
+          ORDER BY h.name, o.store, o.item_key, o.valid_from, o.valid_to`,
+      )
+      .all(),
+  );
+}
+
+function legacyOfferBlob(items: Array<Record<string, unknown>>): string {
+  return JSON.stringify({
+    lidl: { live: true, day: '', count: items.length, items },
+  });
+}
+
+function legacyOffer(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    store: 'lidl',
+    itemKey: 'kylling',
+    label: 'Hel kylling',
+    priceOre: 3995,
+    validFrom: '2026-12-14',
+    validTo: '2026-12-20',
+    importedAt: '2026-12-13T09:00:00.000Z',
+    source: 'json',
+    sourceId: 'syntetisk-kylling',
+    provenance: 'user-imported',
+    ...overrides,
+  };
+}
+
+function seedPreBackfillDb(
+  dbFile: string,
+  seed: (sqlite: Database.Database) => void,
+): void {
+  const sqlite = new Database(dbFile);
+  try {
+    sqlite.pragma('journal_mode = WAL');
+    sqlite.pragma('foreign_keys = ON');
+    sqlite.exec(
+      fs.readFileSync(
+        path.join(projectRoot, 'db', 'migrations', '0001-init.sql'),
+        'utf8',
+      ),
+    );
+    sqlite.exec(
+      'CREATE TABLE IF NOT EXISTS _migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)',
+    );
+    sqlite
+      .prepare('INSERT INTO _migrations (version, applied_at) VALUES (?, ?)')
+      .run('0001-init', '2026-12-01T00:00:00.000Z');
+    seed(sqlite);
+  } finally {
+    sqlite.close();
+  }
+}
+
+function seedLegacyHouseholdWeek(
+  sqlite: Database.Database,
+  householdId: string,
+  year: number,
+  weekNumber: number,
+  offers: string,
+): void {
+  const stamp = '2026-12-01T00:00:00.000Z';
+  sqlite
+    .prepare('INSERT OR IGNORE INTO households (id, name, created_at) VALUES (?, ?, ?)')
+    .run(householdId, householdId, stamp);
+  sqlite
+    .prepare(
+      `INSERT INTO weeks (id, household_id, year, week_number, status, days,
+         stores, store, news, offers, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'new', '[]', '[]', 'lidl', '', ?, ?, ?)`,
+    )
+    .run(
+      `${householdId}-${year}-${weekNumber}`,
+      householdId,
+      year,
+      weekNumber,
+      offers,
+      stamp,
+      stamp,
+    );
 }
 
 beforeEach(() => {
@@ -62,6 +242,353 @@ describe('migrations', () => {
       .get();
     expect(marker).toBeTruthy();
     expect(fs.existsSync(dbPath)).toBe(true);
+  });
+
+  it('applies every SQL migration once in file order on an empty database, runs the backfill marker once, and is idempotent on rerun', () => {
+    const sqlVersions = listSqlMigrationVersions();
+    const first = migrate();
+    expect(first.applied).toEqual(sqlVersions);
+    expect(first.skipped).toEqual([]);
+    expect(first.backfill).toEqual({ inserted: 0, updated: 0, households: 0, skipped: 0 });
+
+    const second = migrate();
+    expect(second.applied).toHaveLength(0);
+    expect(second.skipped).toEqual(sqlVersions);
+
+    /* One row per SQL version plus the offers-backfill marker (#25). */
+    const state = readDbState(dbPath);
+    expect(state.versions).toEqual([...sqlVersions, 'backfill-offers-v1'].sort());
+    expect(state.versions.filter((v) => v === 'backfill-offers-v1')).toHaveLength(1);
+    expect(sqlVersions).not.toContain('backfill-offers-v1');
+    expect(state.migrations.every((row) => Boolean(row.applied_at))).toBe(true);
+    expect(fs.existsSync(dbPath)).toBe(true);
+  });
+
+  it('runs the same migration engine from the CLI subprocess and the app: equal JSON fields, schema and versions, including when switching entry points', () => {
+    const sqlVersions = listSqlMigrationVersions();
+    const appDb = freshDbPath();
+    const cliDb = freshDbPath();
+
+    process.env.GFAFFEL_DB_PATH = appDb;
+    const appFirst = migrate();
+    getDb().close();
+    const appSecond = migrate();
+    getDb().close();
+
+    const cliFirst = runCli(cliDb);
+    expect(cliFirst.status, cliFirst.stderr).toBe(0);
+    const cliSecond = runCli(cliDb);
+    expect(cliSecond.status, cliSecond.stderr).toBe(0);
+
+    expect(appFirst.applied).toEqual(sqlVersions);
+    expect(cliFirst.applied).toEqual(sqlVersions);
+    expect(cliFirst.skipped).toEqual(appFirst.skipped);
+    expect(appSecond.applied).toEqual([]);
+    expect(cliSecond.applied).toEqual([]);
+    expect(cliSecond.skipped).toEqual(sqlVersions);
+    expect(cliSecond.skipped).toEqual(appSecond.skipped);
+
+    const appState = readDbState(appDb);
+    const cliState = readDbState(cliDb);
+    expect(cliState.schema).toEqual(appState.schema);
+    expect(cliState.versions).toEqual(appState.versions);
+    for (const state of [appState, cliState]) {
+      expect(state.versions).toEqual([...sqlVersions, 'backfill-offers-v1'].sort());
+      expect(state.versions.filter((v) => v === 'backfill-offers-v1')).toHaveLength(1);
+      expect(sqlVersions).not.toContain('backfill-offers-v1');
+    }
+
+    /* Switch entry points on the same database: no version is rerun, no
+       marker is duplicated, and the running row set stays the same. */
+    const cliAfterApp = runCli(appDb);
+    expect(cliAfterApp.status, cliAfterApp.stderr).toBe(0);
+    expect(cliAfterApp.applied).toEqual([]);
+    expect(cliAfterApp.skipped).toEqual(sqlVersions);
+
+    process.env.GFAFFEL_DB_PATH = cliDb;
+    const appAfterCli = migrate();
+    getDb().close();
+    expect(appAfterCli.applied).toEqual([]);
+    expect(appAfterCli.skipped).toEqual(sqlVersions);
+    expect(appAfterCli.backfill).toEqual({
+      inserted: 0,
+      updated: 0,
+      households: 0,
+      skipped: 0,
+    });
+
+    expect(readDbState(appDb).versions).toEqual(readDbState(cliDb).versions);
+    expect(
+      readDbState(appDb).versions.filter((v) => v === 'backfill-offers-v1'),
+    ).toHaveLength(1);
+    expect(
+      readDbState(cliDb).versions.filter((v) => v === 'backfill-offers-v1'),
+    ).toHaveLength(1);
+  });
+
+  it('discovers an added SQL file and rolls a failing file back for both app and CLI, then applies the fixed file', () => {
+    const sqlVersions = listSqlMigrationVersions();
+    const realMigrations = path.join(projectRoot, 'db', 'migrations');
+
+    for (const entry of ['app', 'cli'] as const) {
+      const originalCwd = process.cwd();
+      const tempRoot = fs.mkdtempSync(
+        path.join(os.tmpdir(), `gaffel-migrations-${entry}-`),
+      );
+      const dbFile = freshDbPath();
+      try {
+        const tempMigrations = path.join(tempRoot, 'db', 'migrations');
+        fs.mkdirSync(tempMigrations, { recursive: true });
+        for (const file of fs.readdirSync(realMigrations).filter((f) => f.endsWith('.sql'))) {
+          fs.copyFileSync(path.join(realMigrations, file), path.join(tempMigrations, file));
+        }
+        fs.writeFileSync(
+          path.join(tempMigrations, '0004-ekstra.sql'),
+          'CREATE TABLE ekstra_ok (id TEXT);\n',
+          'utf8',
+        );
+        process.chdir(tempRoot);
+        process.env.GFAFFEL_DB_PATH = dbFile;
+
+        const run = () =>
+          entry === 'app'
+            ? { ok: true as const, result: migrate() }
+            : (() => {
+                const cli = runCli(dbFile, tempRoot);
+                return cli.status === 0
+                  ? {
+                      ok: true as const,
+                      result: { applied: cli.applied, skipped: cli.skipped },
+                    }
+                  : { ok: false as const, status: cli.status, stderr: cli.stderr };
+              })();
+        const closeAfterApp = () => {
+          if (entry === 'app') getDb().close();
+        };
+
+        const first = run();
+        closeAfterApp();
+        expect(first.ok).toBe(true);
+        if (first.ok) {
+          expect(first.result.applied).toEqual([...sqlVersions, '0004-ekstra']);
+          expect(first.result.skipped).toEqual([]);
+        }
+        expect(tableExists(dbFile, 'ekstra_ok')).toBe(true);
+        expect(readDbState(dbFile).versions).toContain('0004-ekstra');
+
+        fs.writeFileSync(
+          path.join(tempMigrations, '0005-fejl.sql'),
+          'CREATE TABLE fejl_ok (id TEXT);\nSELECT * FROM findes_ikke;\n',
+          'utf8',
+        );
+        if (entry === 'app') {
+          expect(() => migrate()).toThrow();
+          getDb().close();
+        } else {
+          const failed = runCli(dbFile, tempRoot);
+          expect(failed.status).toBe(1);
+          expect(failed.stderr).toContain('db:migrate failed');
+        }
+        expect(tableExists(dbFile, 'fejl_ok')).toBe(false);
+        const afterFailure = readDbState(dbFile);
+        expect(afterFailure.versions).not.toContain('0005-fejl');
+        expect(afterFailure.versions).toEqual(
+          [...sqlVersions, '0004-ekstra', 'backfill-offers-v1'].sort(),
+        );
+        expect(afterFailure.versions.filter((v) => v === 'backfill-offers-v1')).toHaveLength(1);
+        expect(tableExists(dbFile, 'ekstra_ok')).toBe(true);
+
+        fs.writeFileSync(
+          path.join(tempMigrations, '0005-fejl.sql'),
+          'CREATE TABLE rettet_ok (id TEXT);\n',
+          'utf8',
+        );
+        if (entry === 'app') {
+          const fixed = migrate();
+          getDb().close();
+          expect(fixed.applied).toEqual(['0005-fejl']);
+          expect(fixed.skipped).toEqual([...sqlVersions, '0004-ekstra']);
+        } else {
+          const fixed = runCli(dbFile, tempRoot);
+          expect(fixed.status, fixed.stderr).toBe(0);
+          expect(fixed.applied).toEqual(['0005-fejl']);
+          expect(fixed.skipped).toEqual([...sqlVersions, '0004-ekstra']);
+        }
+        expect(tableExists(dbFile, 'rettet_ok')).toBe(true);
+        expect(tableExists(dbFile, 'fejl_ok')).toBe(false);
+        const afterFix = readDbState(dbFile);
+        expect(afterFix.versions).toEqual(
+          [...sqlVersions, '0004-ekstra', '0005-fejl', 'backfill-offers-v1'].sort(),
+        );
+        expect(afterFix.versions.filter((v) => v === 'backfill-offers-v1')).toHaveLength(1);
+      } finally {
+        process.chdir(originalCwd);
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('backs up old weeks.offers for two households identically from app and CLI, with no duplicates or cross-reading on rerun', () => {
+    const sqlVersions = listSqlMigrationVersions();
+    const appDb = freshDbPath();
+    const cliDb = freshDbPath();
+
+    const seed = (sqlite: Database.Database) => {
+      seedLegacyHouseholdWeek(
+        sqlite,
+        'husstand-a',
+        2026,
+        43,
+        legacyOfferBlob([
+          legacyOffer({
+            itemKey: 'kylling',
+            label: 'Hel kylling A',
+            priceOre: 3995,
+            sourceId: 'syntetisk-a-kylling',
+          }),
+        ]),
+      );
+      seedLegacyHouseholdWeek(
+        sqlite,
+        'husstand-a',
+        2026,
+        44,
+        legacyOfferBlob([
+          legacyOffer({
+            itemKey: 'kylling',
+            label: 'Hel kylling A rettet',
+            priceOre: 3495,
+            sourceId: 'syntetisk-a-kylling',
+          }),
+          legacyOffer({
+            itemKey: 'rugbroed',
+            label: 'Rugbrød A',
+            priceOre: 2295,
+            sourceId: 'syntetisk-a-rugbroed',
+          }),
+        ]),
+      );
+      seedLegacyHouseholdWeek(
+        sqlite,
+        'husstand-b',
+        2026,
+        43,
+        legacyOfferBlob([
+          legacyOffer({
+            itemKey: 'kylling',
+            label: 'Hel kylling B',
+            priceOre: 4295,
+            sourceId: 'syntetisk-b-kylling',
+          }),
+        ]),
+      );
+      seedLegacyHouseholdWeek(
+        sqlite,
+        'husstand-b',
+        2026,
+        44,
+        legacyOfferBlob([
+          legacyOffer({
+            itemKey: 'maelk',
+            label: 'Mælk B',
+            priceOre: 1195,
+            sourceId: 'syntetisk-b-maelk',
+          }),
+        ]),
+      );
+    };
+    seedPreBackfillDb(appDb, seed);
+    seedPreBackfillDb(cliDb, seed);
+
+    process.env.GFAFFEL_DB_PATH = appDb;
+    const appFirst = migrate();
+    getDb().close();
+    const appSecond = migrate();
+    getDb().close();
+
+    const cliFirst = runCli(cliDb);
+    expect(cliFirst.status, cliFirst.stderr).toBe(0);
+    const cliFirstSecond = runCli(cliDb);
+    expect(cliFirstSecond.status, cliFirstSecond.stderr).toBe(0);
+
+    expect(appFirst.applied).toEqual(sqlVersions.slice(1));
+    expect(cliFirst.applied).toEqual(appFirst.applied);
+    expect(appFirst.skipped).toEqual([sqlVersions[0]]);
+    expect(cliFirst.skipped).toEqual(appFirst.skipped);
+    expect(appFirst.backfill).toEqual({
+      inserted: 4,
+      updated: 1,
+      households: 2,
+      skipped: 0,
+    });
+    expect(appSecond.applied).toEqual([]);
+    expect(cliFirstSecond.applied).toEqual([]);
+    expect(cliFirstSecond.skipped).toEqual(sqlVersions);
+
+    const appOffers = readOffersForHouseholdNames(appDb);
+    const cliOffers = readOffersForHouseholdNames(cliDb);
+    expect(cliOffers).toEqual(appOffers);
+    expect(appOffers).toHaveLength(4);
+    expect(appOffers).toEqual([
+      expect.objectContaining({
+        household: 'husstand-a',
+        item_key: 'kylling',
+        label: 'Hel kylling A rettet',
+        price_ore: 3495,
+      }),
+      expect.objectContaining({
+        household: 'husstand-a',
+        item_key: 'rugbroed',
+        label: 'Rugbrød A',
+        price_ore: 2295,
+      }),
+      expect.objectContaining({
+        household: 'husstand-b',
+        item_key: 'kylling',
+        label: 'Hel kylling B',
+        price_ore: 4295,
+      }),
+      expect.objectContaining({
+        household: 'husstand-b',
+        item_key: 'maelk',
+        label: 'Mælk B',
+        price_ore: 1195,
+      }),
+    ]);
+
+    for (const file of [appDb, cliDb]) {
+      const state = readDbState(file);
+      expect(state.versions).toEqual([...sqlVersions, 'backfill-offers-v1'].sort());
+      expect(state.versions.filter((v) => v === 'backfill-offers-v1')).toHaveLength(1);
+    }
+    expect(readOffersForHouseholdNames(cliDb)).toEqual(cliOffers);
+  });
+
+  it('runs `npm run db:migrate` twice on a scratch GFAFFEL_DB_PATH and reads the migrated database back', () => {
+    const sqlVersions = listSqlMigrationVersions();
+    const scratchDb = freshDbPath();
+    const runNpm = () =>
+      spawnSync('npm', ['run', '--silent', 'db:migrate'], {
+        cwd: projectRoot,
+        encoding: 'utf8',
+        env: { ...process.env, GFAFFEL_DB_PATH: scratchDb },
+      });
+
+    const first = runNpm();
+    expect(first.status, first.stderr).toBe(0);
+    expect(parseCliOutput(first.stdout).applied).toEqual(sqlVersions);
+    expect(parseCliOutput(first.stdout).skipped).toEqual([]);
+
+    const second = runNpm();
+    expect(second.status, second.stderr).toBe(0);
+    expect(parseCliOutput(second.stdout).applied).toEqual([]);
+    expect(parseCliOutput(second.stdout).skipped).toEqual(sqlVersions);
+
+    const state = readDbState(scratchDb);
+    expect(state.versions).toEqual([...sqlVersions, 'backfill-offers-v1'].sort());
+    expect(state.versions.filter((v) => v === 'backfill-offers-v1')).toHaveLength(1);
+    expect(tableExists(scratchDb, 'offers')).toBe(true);
+    expect(tableExists(scratchDb, 'offers_tombstones')).toBe(true);
   });
 
   it('rolls a failing migration back completely (no partial table, no version row)', () => {
@@ -425,6 +952,29 @@ describe('round 9, funds 3+5: migrate double-checks its marker in an immediate t
     expect(count.n).toBe(4);
   });
 
+  it('migrate.ts repeats the SQL version check in an immediate transaction and the CLI is a thin entry over the same engine', () => {
+    const source = fs.readFileSync(path.join(projectRoot, 'lib', 'db', 'migrate.ts'), 'utf8');
+    expect(source.split('.immediate()').length).toBeGreaterThanOrEqual(3); // 2 calls + split remainder
+    expect(source).toContain('appliedInsideTransaction');
+
+    /* The CLI is a thin entry over this same engine (issue #40): no own SQL
+       loop, no own version table and no separate backfill implementation. */
+    const cliSource = fs.readFileSync(
+      path.join(projectRoot, 'scripts', 'db-migrate.mjs'),
+      'utf8',
+    );
+    expect(cliSource).toContain("import('../lib/db/migrate.ts')");
+    expect(cliSource).not.toContain('CREATE TABLE IF NOT EXISTS _migrations');
+    expect(cliSource).not.toContain('backfillOffersFromWeeks');
+
+    const sqlVersions = listSqlMigrationVersions();
+    migrate();
+    migrate();
+    const state = readDbState(dbPath);
+    expect(state.versions).toEqual([...sqlVersions, 'backfill-offers-v1'].sort());
+    expect(state.versions.filter((v) => v === 'backfill-offers-v1')).toHaveLength(1);
+  });
+
   it('scope.ts upserts offers with a single INSERT ... ON CONFLICT ... DO UPDATE (COALESCE price in SQL)', () => {
     const source = fs.readFileSync(path.join(process.cwd(), 'lib', 'db', 'scope.ts'), 'utf8');
     expect(source).toContain(
@@ -479,5 +1029,18 @@ describe('docs/db-migrering-og-rollback.md', () => {
     expect(lower).toContain('rollback');
     expect(lower).toContain('git revert');
     expect(lower).toContain('.data/gaffel.db');
+    /* Issue #40: app and CLI share the engine; failure handling and the
+       one-time backfill marker are documented in both places. */
+    expect(doc).toContain('lib/db/migrate.ts');
+    expect(doc).toContain('npm run db:migrate');
+    expect(doc).toContain('backfill-offers-v1');
+    expect(doc).toContain('exit 1');
+    const readme = fs.readFileSync(
+      path.join(process.cwd(), 'lib', 'db', 'README.md'),
+      'utf8',
+    );
+    expect(readme).toContain('scripts/db-migrate.mjs');
+    expect(readme).toContain('samme funktion');
+    expect(readme).toContain('exit 1');
   });
 });
