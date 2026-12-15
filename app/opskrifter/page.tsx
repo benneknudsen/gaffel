@@ -6,16 +6,21 @@
 import type { Metadata } from 'next';
 import type { CSSProperties } from 'react';
 import { redirect } from 'next/navigation';
-import { migrate, withHousehold } from '@/lib/db';
-import { WEEKDAYS } from '@/lib/live-plan';
-import { chooseRecipeForDayBound } from '@/lib/live-plan-actions';
+import { migrate, withHousehold } from '../../lib/db';
+import { WEEKDAYS } from '../../lib/live-plan';
+import { chooseRecipeForDayBound } from '../../lib/live-plan-actions';
 import {
   allergenSummary,
   currentHouseholdId,
   exampleDraftLabel,
   isExampleDraftForm,
   rowToForm,
-} from '@/lib/opskrifter/mapping';
+} from '../../lib/opskrifter/mapping';
+import {
+  assessRecipeAllergens,
+  parseSelectedAllergens,
+  type AllergenAssessment,
+} from '../../lib/opskrifter/allergen-policy';
 
 export const metadata: Metadata = {
   title: 'Egne opskrifter · gaffel.',
@@ -40,9 +45,16 @@ export default async function Page({ searchParams }: PageProps) {
   /* No implicit default household on GET (#24 round 2): without a household
      created via /setup we show the empty state below instead. */
   const householdId = currentHouseholdId();
-  const recipes = householdId
-    ? withHousehold(householdId).ownRecipes.list().map(rowToForm)
-    : [];
+  const scope = householdId ? withHousehold(householdId) : null;
+  const recipeRows = scope ? scope.ownRecipes.list() : [];
+  const recipes = recipeRows.map(rowToForm);
+  const selectedAllergens = parseSelectedAllergens(scope?.setups.get()?.allergens ?? '[]');
+  const assessments = new Map<string, AllergenAssessment>(
+    recipeRows.map((row) => [
+      row.id,
+      assessRecipeAllergens(row.ingredients_json, selectedAllergens),
+    ]),
+  );
 
   /* “Vælg til dag” (#24 round 3, #26 round 2): the action closure is bound
      to the household selected by this server render. It writes the
@@ -122,6 +134,9 @@ export default async function Page({ searchParams }: PageProps) {
               const example = isExampleDraftForm(recipe);
               const summary = allergenSummary(recipe.ingredients);
               const id = recipe.id ?? '';
+              const allergen = assessments.get(id) ?? assessRecipeAllergens([], []);
+              const conflict = !example && allergen.blocked;
+              const hasSelected = selectedAllergens.length > 0;
               return (
                 <li className="pick" key={id}>
                   <div className="pick__main">
@@ -153,12 +168,42 @@ export default async function Page({ searchParams }: PageProps) {
                               {summary.unknown.length} ukendt allergenstatus
                             </span>
                           ) : null}
+                          {hasSelected && allergen.decision === 'conflict' ? (
+                            <span className="chip" data-tone="clay">
+                              Konflikt med valgt allergen
+                            </span>
+                          ) : null}
+                          {hasSelected && allergen.decision === 'unknown' ? (
+                            <span className="chip" data-tone="ochre">
+                              Kræver manuel kontrol
+                            </span>
+                          ) : null}
+                          {hasSelected && allergen.decision === 'compatible' ? (
+                            <span className="chip" data-tone="sage">
+                              Ingen kendt konflikt
+                            </span>
+                          ) : null}
                         </>
                       )}
                     </p>
                     {example ? (
                       <p className="mononote">
                         Denne skitse er et eksempel og vises ikke som en gemt, færdig opskrift.
+                      </p>
+                    ) : null}
+                    {!example && hasSelected && allergen.warning ? (
+                      <p
+                        id={`allergen-${id}`}
+                        className={conflict ? 'err' : 'mononote'}
+                        role={conflict ? 'alert' : 'status'}
+                        data-allergen={allergen.decision}
+                      >
+                        {allergen.warning}
+                      </p>
+                    ) : null}
+                    {!example && hasSelected && allergen.decision === 'compatible' ? (
+                      <p className="mononote" data-allergen="compatible">
+                        {allergen.summary}
                       </p>
                     ) : null}
                   </div>
@@ -191,7 +236,12 @@ export default async function Page({ searchParams }: PageProps) {
                               </option>
                             ))}
                           </select>
-                          <button type="submit" className="btn btn--ink btn--small">
+                          <button
+                            type="submit"
+                            className="btn btn--ink btn--small"
+                            disabled={conflict}
+                            aria-describedby={conflict ? `allergen-${id}` : undefined}
+                          >
                             Vælg til dag
                           </button>
                         </form>

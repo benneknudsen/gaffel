@@ -3,7 +3,7 @@
 // action to the household it selected server-side before handing the action
 // to a client island.
 
-import type { LiveMutationResult } from './live-plan-store';
+import type { AllergenConfirmationInput, LiveMutationResult } from './live-plan-store';
 
 export interface SavePlanSettingsInput {
   year: number;
@@ -30,11 +30,13 @@ export interface RemovePlanDishInput {
 export interface LockPlanWeekInput {
   year: number;
   week: number;
+  allergenConfirmation?: AllergenConfirmationInput;
 }
 
 export interface RefreshShoppingListInput {
   year: number;
   week: number;
+  allergenConfirmation?: AllergenConfirmationInput;
 }
 
 export interface SetShoppingLineCheckedInput {

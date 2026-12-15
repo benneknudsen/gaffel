@@ -16,6 +16,10 @@ import {
   type OwnRecipeStepInput,
 } from '@/app/opskrifter/actions';
 import type { AllergenStatus, OwnRecipeForm } from '@/lib/opskrifter/mapping';
+import {
+  assessRecipeAllergens,
+  type AllergenAssessment,
+} from '@/lib/opskrifter/allergen-policy';
 
 interface IngredientRow {
   /* Stable id from the read form (#24 round 4): sent back unchanged so the
@@ -58,7 +62,15 @@ const ALLERGEN_OPTIONS: Array<{ value: AllergenStatus; label: string }> = [
   { value: 'fri', label: 'Fri for allergener' },
 ];
 
-export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
+export function RecipeEditor({
+  initial,
+  selectedAllergens = [],
+  initialAllergen = null,
+}: {
+  initial: OwnRecipeForm | null;
+  selectedAllergens?: string[];
+  initialAllergen?: AllergenAssessment | null;
+}) {
   const router = useRouter();
   const [name, setName] = useState(initial?.name ?? '');
   const [servings, setServings] = useState(initial ? String(initial.servings) : '4');
@@ -91,6 +103,7 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
   );
   const [fieldErrors, setFieldErrors] = useState<OwnRecipeFieldErrors>({});
   const [saving, setSaving] = useState(false);
+  const [allergenTouched, setAllergenTouched] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -119,7 +132,26 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
   function updateIngredient(index: number, patch: Partial<IngredientRow>) {
     setIngredients((rows) => rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
     clearError('ingredients');
+    setAllergenTouched(true);
   }
+
+  function removeIngredient(index: number) {
+    setIngredients((rows) => (rows.length > 1 ? rows.filter((_, ri) => ri !== index) : rows));
+    clearError('ingredients');
+    setAllergenTouched(true);
+  }
+
+  const liveAllergen =
+    !allergenTouched && initialAllergen
+      ? initialAllergen
+      : assessRecipeAllergens(
+          ingredients.map((r) => ({
+            name: r.name,
+            allergenStatus: r.allergenStatus,
+            allergen: r.allergen,
+          })),
+          selectedAllergens,
+        );
 
   function updateStep(index: number, patch: Partial<StepRow>) {
     setSteps((rows) => rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
@@ -195,6 +227,32 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
         <p className="err" role="alert">
           {fieldErrors.form}
         </p>
+      ) : null}
+      {fieldErrors.allergen ? (
+        <p className="err" role="alert">
+          {fieldErrors.allergen}
+        </p>
+      ) : null}
+      {liveAllergen.decision !== 'none' ? (
+        <div
+          className="rec__notice"
+          role={liveAllergen.blocked ? 'alert' : 'status'}
+          data-allergen={liveAllergen.decision}
+        >
+          <p className="label">
+            {liveAllergen.decision === 'conflict'
+              ? 'Allergenkonflikt med valgt allergen'
+              : liveAllergen.decision === 'unknown'
+                ? 'Ukendt allergenstatus — kræver manuel kontrol'
+                : 'Allergenstatus for husstandens valgte allergener'}
+          </p>
+          <p>{liveAllergen.warning ?? liveAllergen.summary}</p>
+          <p className="mononote">
+            Husstandens valgte allergener: {selectedAllergens.join(', ')}. gaffel kan ikke afgøre
+            produktets faktiske indhold eller risiko for krydskontaminering — kontrollér altid
+            varedeklarationen.
+          </p>
+        </div>
       ) : null}
 
       <div className="tfield">
@@ -325,11 +383,7 @@ export function RecipeEditor({ initial }: { initial: OwnRecipeForm | null }) {
                   type="button"
                   className="ingrow__del"
                   aria-label={`Fjern ingrediens ${i + 1}`}
-                  onClick={() =>
-                    setIngredients((rows) =>
-                      rows.length > 1 ? rows.filter((_, ri) => ri !== i) : rows,
-                    )
-                  }
+                  onClick={() => removeIngredient(i)}
                 >
                   ×
                 </button>

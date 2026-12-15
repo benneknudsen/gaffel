@@ -10,6 +10,11 @@
 import { OwnershipError, migrate, withHousehold } from '../../lib/db';
 import { chooseRecipeForDayCore } from '../../lib/live-plan-store';
 import {
+  assessRecipeAllergens,
+  parseSelectedAllergens,
+  type AllergenAssessment,
+} from '../../lib/opskrifter/allergen-policy';
+import {
   currentHouseholdId,
   formToNewRecipe,
   formToUpdateRecipe,
@@ -71,16 +76,21 @@ export type OwnRecipeFieldKey =
   | 'household'
   | 'id'
   | 'day'
-  | 'form';
+  | 'form'
+  | 'allergen';
 
 export type OwnRecipeFieldErrors = Partial<Record<OwnRecipeFieldKey, string>>;
 
 export type SaveOwnRecipeResult =
-  | { ok: true; recipe: OwnRecipeForm }
+  | { ok: true; recipe: OwnRecipeForm; allergen: AllergenAssessment }
   | { ok: false; fieldErrors: OwnRecipeFieldErrors };
 
 export type ListOwnRecipesResult =
-  | { ok: true; recipes: OwnRecipeForm[] }
+  | {
+      ok: true;
+      recipes: OwnRecipeForm[];
+      assessments: Record<string, AllergenAssessment>;
+    }
   | { ok: false; fieldErrors: OwnRecipeFieldErrors };
 
 export type DeleteOwnRecipeResult =
@@ -258,8 +268,15 @@ export async function listOwnRecipes(): Promise<ListOwnRecipesResult> {
     if (!id) {
       return { ok: false, fieldErrors: { household: HOUSEHOLD_NOT_FOUND } };
     }
-    const recipes = withHousehold(id).ownRecipes.list().map(rowToForm);
-    return { ok: true, recipes };
+    const scope = withHousehold(id);
+    const selectedAllergens = parseSelectedAllergens(scope.setups.get()?.allergens ?? '[]');
+    const rows = scope.ownRecipes.list();
+    const recipes = rows.map(rowToForm);
+    const assessments: Record<string, AllergenAssessment> = {};
+    for (const row of rows) {
+      assessments[row.id] = assessRecipeAllergens(row.ingredients_json, selectedAllergens);
+    }
+    return { ok: true, recipes, assessments };
   } catch (err) {
     if (err instanceof OwnershipError) {
       return { ok: false, fieldErrors: { form: HOUSEHOLD_NOT_FOUND } };
@@ -289,6 +306,7 @@ export async function saveOwnRecipe(input: OwnRecipeInput): Promise<SaveOwnRecip
       return { ok: false, fieldErrors: { household: HOUSEHOLD_NOT_FOUND } };
     }
     const scope = withHousehold(householdId);
+    const selectedAllergens = parseSelectedAllergens(scope.setups.get()?.allergens ?? '[]');
     const wantedId = typeof input.id === 'string' ? input.id.trim() : '';
 
     if (wantedId) {
@@ -314,11 +332,19 @@ export async function saveOwnRecipe(input: OwnRecipeInput): Promise<SaveOwnRecip
           { minutesProvided },
         ),
       );
-      return { ok: true, recipe: rowToForm(updated) };
+      return {
+        ok: true,
+        recipe: rowToForm(updated),
+        allergen: assessRecipeAllergens(updated.ingredients_json, selectedAllergens),
+      };
     }
 
     const created = scope.ownRecipes.create(formToNewRecipe({ ...form, id: null, sourceId: null }));
-    return { ok: true, recipe: rowToForm(created) };
+    return {
+      ok: true,
+      recipe: rowToForm(created),
+      allergen: assessRecipeAllergens(created.ingredients_json, selectedAllergens),
+    };
   } catch (err) {
     if (err instanceof OwnershipError) {
       return { ok: false, fieldErrors: { form: NOT_FOUND } };
@@ -396,6 +422,7 @@ export async function chooseRecipeForDay(
       else mapped.id = fe.recipe;
     }
     if (fe.form) mapped.form = fe.form;
+    if (fe.allergen) mapped.allergen = fe.allergen;
     return { ok: false, fieldErrors: mapped };
   }
   return { ok: true, weekItem: result.weekItem };

@@ -97,6 +97,7 @@ export function ShoppingView({
   const [closed, setClosed] = useState<Record<string, boolean>>({ pantry: true });
   const [addValues, setAddValues] = useState<Record<string, string>>({});
   const [addErrors, setAddErrors] = useState<Record<string, boolean>>({});
+  const [refreshChecked, setRefreshChecked] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [bonPhase, setBonPhase] = useState<'idle' | 'work'>('idle');
@@ -129,10 +130,18 @@ export function ShoppingView({
   const basketSumText =
     shopping.checkedTotalOre == null ? 'Ukendt' : formatOre(shopping.checkedTotalOre);
   const totalText = shopping.totalOre == null ? 'Ukendt' : formatOre(shopping.totalOre);
+  const showAllergenPanel =
+    data.allergen.selectedAllergens.length > 0 &&
+    (data.allergen.blockedRefresh || data.allergen.requiresRefreshConfirmation);
 
   useEffect(() => {
     setData(initial);
+    setRefreshChecked(false);
   }, [initial]);
+
+  useEffect(() => {
+    setRefreshChecked(false);
+  }, [data.allergen.refreshFingerprint, data.allergen.requiresRefreshConfirmation]);
 
   useEffect(() => {
     document.body.dataset.weekStatus = data.status;
@@ -255,15 +264,37 @@ export function ShoppingView({
 
   async function refreshList() {
     if (pending) return;
+    if (data.allergen.blockedRefresh) {
+      toast('Indkøbslisten kan ikke opdateres, mens en ret indeholder et valgt allergen. Fjern eller vælg en anden ret.');
+      return;
+    }
+    if (data.allergen.requiresRefreshConfirmation && !refreshChecked) {
+      toast('Bekræft manuelt, at du har kontrolleret ingredienser og varedeklaration for de ukendte retter.');
+      document.getElementById('allergenRefreshCheck')?.focus();
+      return;
+    }
     setPending(true);
     const result = await actions.refreshShoppingList({
       year: data.year,
       week: data.week,
+      ...(data.allergen.requiresRefreshConfirmation
+        ? {
+            allergenConfirmation: {
+              confirmed: true,
+              fingerprint: data.allergen.refreshFingerprint ?? '',
+            },
+          }
+        : {}),
     });
     setPending(false);
+    setRefreshChecked(false);
     if (result.ok) {
       setData(result.state);
-      toast('Indkøbslisten er opdateret ud fra den aktuelle madplan');
+      toast(
+        data.allergen.requiresRefreshConfirmation
+          ? 'Indkøbslisten er opdateret efter manuel kontrol'
+          : 'Indkøbslisten er opdateret ud fra den aktuelle madplan',
+      );
     } else {
       toast(errorText(result.fieldErrors));
     }
@@ -518,7 +549,77 @@ export function ShoppingView({
 
       <div className="split" hidden={!shopping.locked}>
         <section aria-labelledby="listTitle">
-          {shopping.changedPlan ? (
+          {showAllergenPanel ? (
+            <div
+              className="rec__notice"
+              role={data.allergen.blockedRefresh ? 'alert' : 'status'}
+              style={{ marginBottom: 'var(--s5)' }}
+              data-allergen-panel={data.allergen.blockedRefresh ? 'conflict' : 'unknown'}
+            >
+              <p className="label">
+                {data.allergen.blockedRefresh
+                  ? 'Allergenkonflikt i madplanen'
+                  : 'Ukendt allergenstatus — manuel kontrol påkrævet'}
+              </p>
+              {data.allergen.blockedRefresh ? (
+                <>
+                  <p>Indkøbslisten er bevaret, men kan ikke opdateres, mens en ret indeholder et valgt allergen:</p>
+                  <ul>
+                    {data.allergen.conflicts.map((item) => (
+                      <li key={`${item.dayKey}-${item.recipeId}`}>
+                        <strong>{item.recipeName}:</strong> {item.warning}
+                      </li>
+                    ))}
+                  </ul>
+                  <p>Fjern retten eller vælg en anden egen opskrift i ugen, og opdatér derefter indkøbslisten.</p>
+                </>
+              ) : (
+                <>
+                  <p>Indkøbslisten kan opdateres, men kræver en aktiv manuel kontrol før hver opdatering:</p>
+                  <ul>
+                    {data.allergen.unknowns.map((item) => (
+                      <li key={`${item.dayKey}-${item.recipeId}`}>
+                        <strong>{item.recipeName}:</strong> {item.warning}
+                      </li>
+                    ))}
+                  </ul>
+                  {shopping.changedPlan ? (
+                    <p>Madplanen er ændret siden låsningen — dine kryds og ekstra varer bevares ved opdatering.</p>
+                  ) : null}
+                  <label htmlFor="allergenRefreshCheck" style={{ display: 'flex', gap: 'var(--s2)', alignItems: 'flex-start', minHeight: 44 }}>
+                    <input
+                      id="allergenRefreshCheck"
+                      type="checkbox"
+                      checked={refreshChecked}
+                      disabled={pending}
+                      onChange={(e) => setRefreshChecked(e.target.checked)}
+                    />
+                    <span>
+                      Jeg har manuelt kontrolleret ingredienser og varedeklaration for de ukendte retter.
+                      Bekræftelsen gælder kun denne opdatering og gemmes ikke.
+                    </span>
+                  </label>
+                  <p>
+                    <button
+                      type="button"
+                      className="btn btn--ink btn--small"
+                      disabled={pending || !refreshChecked}
+                      aria-busy={pending || undefined}
+                      aria-describedby="allergenRefreshCheck"
+                      onClick={() => void refreshList()}
+                    >
+                      {pending ? 'Opdaterer …' : 'Opdatér indkøbslisten'}
+                    </button>
+                  </p>
+                </>
+              )}
+              <p className="mononote">
+                Valgte allergener: {data.allergen.selectedAllergens.join(', ')}. Kontrollér altid
+                varedeklaration og risiko for krydskontaminering.
+              </p>
+            </div>
+          ) : null}
+          {shopping.changedPlan && !showAllergenPanel ? (
             <div className="rec__notice" role="status" style={{ marginBottom: 'var(--s5)' }}>
               <p className="label">Madplanen er ændret</p>
               <p>

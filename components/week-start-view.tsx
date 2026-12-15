@@ -127,6 +127,7 @@ export function WeekStartView({
   const [swapping, setSwapping] = useState<string | null>(null);
   const [doneVisible, setDoneVisible] = useState(false);
   const [pending, setPending] = useState(false);
+  const [lockChecked, setLockChecked] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
 
@@ -169,6 +170,7 @@ export function WeekStartView({
   const offerSummary = summarizeOffers(plannedOffers, plannedRange);
   const realOffersState = withRealOffers(weekState, plannedOffers, plannedRange);
   const hasCurrentOffers = offerSummary.current.length > 0;
+  const hasSelectedAllergens = data.allergen.selectedAllergens.length > 0;
   const tilbudHref = householdId ? `/tilbud?husstand=${encodeURIComponent(householdId)}` : '/tilbud';
   const readEstimate =
     plannedOffers.length === 0
@@ -190,7 +192,12 @@ export function WeekStartView({
     setReadSig('');
     setSwapping(null);
     setDoneVisible(false);
+    setLockChecked(false);
   }, [live]);
+
+  useEffect(() => {
+    setLockChecked(false);
+  }, [data.allergen.lockFingerprint, data.allergen.requiresLockConfirmation]);
 
   useEffect(() => {
     document.body.dataset.weekStatus = data.status;
@@ -343,12 +350,30 @@ export function WeekStartView({
       setCur(1);
       return;
     }
+    if (data.allergen.blockedLock) {
+      toast('Ugen kan ikke låses, mens en valgt ret indeholder et valgt allergen. Fjern eller vælg en anden ret.');
+      return;
+    }
+    if (data.allergen.requiresLockConfirmation && !lockChecked) {
+      toast('Bekræft manuelt, at du har kontrolleret ingredienser og varedeklaration for de ukendte retter.');
+      document.getElementById('allergenLockCheck')?.focus();
+      return;
+    }
     setPending(true);
     const result = await actions.lockPlanWeek({
       year: activeYear,
       week: activeWeek,
+      ...(data.allergen.requiresLockConfirmation
+        ? {
+            allergenConfirmation: {
+              confirmed: true,
+              fingerprint: data.allergen.lockFingerprint ?? '',
+            },
+          }
+        : {}),
     });
     setPending(false);
+    setLockChecked(false);
     if (!result.ok) {
       toast(errorText(result.fieldErrors));
       return;
@@ -374,8 +399,13 @@ export function WeekStartView({
         >
           <option value="">Vælg egen opskrift</option>
           {recipeOptions.map((rec) => (
-            <option key={rec.id} value={rec.id}>
+            <option key={rec.id} value={rec.id} disabled={rec.allergen.blocked}>
               {rec.name}
+              {rec.allergen.decision === 'conflict'
+                ? ' — konflikt med valgt allergen'
+                : rec.allergen.requiresManualCheck
+                  ? ' — ukendt, kræver manuel kontrol'
+                  : ''}
             </option>
           ))}
         </select>
@@ -421,6 +451,16 @@ export function WeekStartView({
             <p className="mononote">
               Egen opskrift
               {dish.priceOre == null ? ' · Ukendt pris ud fra husstandens tilbud' : ` · ${formatOre(dish.priceOre)} kr`}
+            </p>
+          ) : null}
+          {dish && rec && rec.allergen.decision === 'conflict' ? (
+            <p className="err" role="alert" data-allergen="conflict">
+              {rec.allergen.warning}
+            </p>
+          ) : null}
+          {dish && rec && rec.allergen.decision === 'unknown' ? (
+            <p className="mononote" role="status" data-allergen="unknown">
+              {rec.allergen.warning}
             </p>
           ) : null}
           {renderRecipeSelect(dayKey, dish)}
@@ -757,6 +797,54 @@ export function WeekStartView({
       ) : (
         <ul id="suggs">{days.map((day) => renderSuggestion(day))}</ul>
       )}
+      {hasSelectedAllergens ? (
+        <div
+          className="rec__notice"
+          role={data.allergen.blockedLock ? 'alert' : 'status'}
+          data-allergen-panel={data.allergen.blockedLock ? 'conflict' : data.allergen.requiresLockConfirmation ? 'unknown' : 'compatible'}
+        >
+          <p className="label">Allergener i ugen</p>
+          {data.allergen.blockedLock ? (
+            <>
+              <p>Ugen kan ikke låses, mens en ret indeholder et valgt allergen:</p>
+              <ul>
+                {data.allergen.conflicts.map((item) => (
+                  <li key={`${item.dayKey}-${item.recipeId}`}>
+                    <strong>{dayDef(item.dayKey).full} · {item.recipeName}:</strong> {item.warning}
+                  </li>
+                ))}
+              </ul>
+              <p>Fjern retten eller vælg en anden egen opskrift til dagen.</p>
+            </>
+          ) : data.allergen.requiresLockConfirmation ? (
+            <>
+              <p>Ukendt eller ufuldstændig allergenstatus — du skal kontrollere varedeklarationen manuelt før låsning:</p>
+              <ul>
+                {data.allergen.unknowns.map((item) => (
+                  <li key={`${item.dayKey}-${item.recipeId}`}>
+                    <strong>{dayDef(item.dayKey).full} · {item.recipeName}:</strong> {item.warning}
+                  </li>
+                ))}
+              </ul>
+              <label htmlFor="allergenLockCheck" style={{ display: 'flex', gap: 'var(--s2)', alignItems: 'flex-start', minHeight: 44 }}>
+                <input
+                  id="allergenLockCheck"
+                  type="checkbox"
+                  checked={lockChecked}
+                  disabled={pending || lockedWeek}
+                  onChange={(e) => setLockChecked(e.target.checked)}
+                />
+                <span>
+                  Jeg har manuelt kontrolleret ingredienser og varedeklaration for de ukendte retter.
+                  Bekræftelsen gælder kun denne låsning og gemmes ikke.
+                </span>
+              </label>
+            </>
+          ) : (
+            <p>Ingen kendt konflikt med valgte allergener. Det er ikke en garanti — kontrollér altid varedeklaration og risiko for krydskontaminering.</p>
+          )}
+        </div>
+      ) : null}
       <p className="estimate" id="estimate">
         Estimeret kurv: <span className="num">{estimateText}</span> hos {STORES[storeKey].name}
         {vsRema ? ' · prissat ud fra husstandens egne tilbud' : ''}
@@ -769,18 +857,56 @@ export function WeekStartView({
           type="button"
           className="btn btn--terra"
           id="lockBtn"
-          disabled={pending || lockedWeek}
+          disabled={pending || lockedWeek || data.allergen.blockedLock}
           aria-busy={pending || undefined}
+          aria-describedby={data.allergen.blockedLock ? 'allergenLockBlocked' : data.allergen.requiresLockConfirmation ? 'allergenLockCheck' : undefined}
           onClick={() => void handleLock()}
         >
           {pending ? 'Låser …' : lockedWeek ? 'Ugen er låst' : 'Lås ugen og lav indkøbsliste'}
         </button>
       </div>
+      {data.allergen.blockedLock ? (
+        <p id="allergenLockBlocked" className="err" role="alert">
+          Låsning er blokeret, indtil konflikten er fjernet eller retten er erstattet.
+        </p>
+      ) : null}
     </>,
+  ];
+
+  const topWarnings = [
+    ...data.allergen.conflicts.map((item) => ({ ...item, kind: 'conflict' as const })),
+    ...data.allergen.unknowns.map((item) => ({ ...item, kind: 'unknown' as const })),
   ];
 
   return (
     <>
+      {hasSelectedAllergens && topWarnings.length > 0 ? (
+        <section className="wrap" aria-label="Allergenadvarsler">
+          <div
+            className="rec__notice"
+            role={data.allergen.blockedLock ? 'alert' : 'status'}
+            style={{ marginBottom: 'var(--s5)' }}
+          >
+            <p className="label">
+              {data.allergen.blockedLock
+                ? 'Konflikt med husstandens valgte allergen'
+                : 'Ukendt allergenstatus — manuel kontrol påkrævet'}
+            </p>
+            <ul>
+              {topWarnings.map((item) => (
+                <li key={`${item.kind}-${item.dayKey}-${item.recipeId}`}>
+                  <strong>{dayDef(item.dayKey).full} · {item.recipeName}:</strong> {item.warning}
+                </li>
+              ))}
+            </ul>
+            <p className="mononote">
+              Valgte allergener: {data.allergen.selectedAllergens.join(', ')}. gaffel kan ikke afgøre
+              produktets faktiske indhold eller risiko for krydskontaminering — kontrollér altid
+              varedeklarationen.
+            </p>
+          </div>
+        </section>
+      ) : null}
       <div id="flow" hidden={doneVisible}>
         <div className="progress" aria-live="polite">
           <p className="label">
