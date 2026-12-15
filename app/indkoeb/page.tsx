@@ -14,6 +14,8 @@ import {
 } from '../../lib/gaffel-weekflow';
 import { parseLiveWeekParams, liveWeekQuery } from '../../lib/live-page';
 import { loadLiveWeek } from '../../lib/live-plan-store';
+import type { SaveReceiptInput } from '../../lib/manual-receipt';
+import { listReceiptsForHousehold, saveReceiptBound } from './actions';
 import type {
   AddShoppingExtraInput,
   RefreshShoppingListInput,
@@ -158,6 +160,10 @@ export default async function Page({ searchParams }: PageProps = {}) {
     'use server';
     return reorderShoppingLinesBound(boundHouseholdId, input);
   }
+  async function saveReceipt(input: SaveReceiptInput) {
+    'use server';
+    return saveReceiptBound(boundHouseholdId, input);
+  }
   const actions: ShoppingActions = {
     refreshShoppingList,
     setShoppingLineChecked,
@@ -165,6 +171,7 @@ export default async function Page({ searchParams }: PageProps = {}) {
     updateShoppingExtra,
     removeShoppingExtra,
     reorderShoppingLines,
+    saveReceipt,
   };
 
   let content: ReactNode;
@@ -181,7 +188,10 @@ export default async function Page({ searchParams }: PageProps = {}) {
     );
   } else {
     const live = loadLiveWeek(selection.household.id, year, week);
-    content = <ShoppingView initial={live} actions={actions} />;
+    const receipts = listReceiptsForHousehold(selection.household.id, year, week);
+    content = (
+      <ShoppingView initial={live} initialReceipts={receipts} actions={actions} />
+    );
   }
 
   return (

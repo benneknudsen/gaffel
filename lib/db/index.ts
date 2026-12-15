@@ -21,6 +21,7 @@ export type {
   OwnRecipeRecord,
   OfferRecord,
   OfferTombstoneRecord,
+  ReceiptRecord,
   NewHousehold,
   NewSetup,
   UpdateSetup,
@@ -32,5 +33,7 @@ export type {
   UpdateOwnRecipe,
   NewOffer,
   UpdateOffer,
+  NewReceipt,
+  UpdateReceipt,
 } from './schema';
 export type { MigrationResult } from './migrate';

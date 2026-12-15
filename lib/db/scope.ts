@@ -8,25 +8,31 @@
 
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gte, lte } from 'drizzle-orm';
+import { MAX_RECEIPT_ORE, validateStoredReceiptLines } from '../manual-receipt';
+import { isValidIsoWeek } from '../live-plan';
 import { isOfferStore, isValidPriceOre } from '../tilbud/model';
 import { getDb } from './client';
 import {
   offers,
   offersTombstones,
   ownRecipes,
+  receipts,
   setups,
   weekItems,
   weeks,
   type NewOffer,
   type NewOwnRecipe,
+  type NewReceipt,
   type NewSetup,
   type NewWeek,
   type NewWeekItem,
   type OfferRecord,
   type OfferTombstoneRecord,
   type OwnRecipeRecord,
+  type ReceiptRecord,
   type SetupRecord,
   type UpdateOwnRecipe,
+  type UpdateReceipt,
   type UpdateWeek,
   type UpdateWeekItem,
   type WeekItemRecord,
@@ -815,6 +821,137 @@ export function withHousehold(householdId: string) {
     return result.changes > 0;
   }
 
+  // --- manual receipts (#28: household + ISO year/week, several per week) ---
+  function validateReceiptData(data: {
+    year: number;
+    week_number: number;
+    total_ore: number;
+    lines_json: string;
+    payload: string;
+  }): void {
+    if (!isValidIsoWeek(data.year, data.week_number)) {
+      throw new Error('receipt year/week_number must be a valid ISO week');
+    }
+    if (
+      !Number.isInteger(data.total_ore) ||
+      data.total_ore < 0 ||
+      data.total_ore > MAX_RECEIPT_ORE
+    ) {
+      throw new Error('total_ore must be an integer in 0..10000000');
+    }
+    let parsedLines: unknown;
+    try {
+      parsedLines = JSON.parse(data.lines_json);
+    } catch {
+      throw new Error('lines_json must be valid JSON');
+    }
+    const checked = validateStoredReceiptLines(parsedLines);
+    if (!checked.ok) throw new Error(`lines_json invalid: ${checked.error}`);
+    let parsedPayload: unknown;
+    try {
+      parsedPayload = JSON.parse(data.payload);
+    } catch {
+      throw new Error('payload must be valid JSON');
+    }
+    if (
+      !parsedPayload ||
+      typeof parsedPayload !== 'object' ||
+      Array.isArray(parsedPayload)
+    ) {
+      throw new Error('payload must be a JSON object');
+    }
+  }
+
+  function listReceiptsByWeek(year: number, weekNumber: number): ReceiptRecord[] {
+    return db
+      .select()
+      .from(receipts)
+      .where(
+        and(
+          eq(receipts.household_id, householdId),
+          eq(receipts.year, year),
+          eq(receipts.week_number, weekNumber),
+        ),
+      )
+      .orderBy(asc(receipts.created_at), asc(receipts.id))
+      .all();
+  }
+
+  function getReceiptById(id: string): ReceiptRecord | null {
+    const scopedRow = db
+      .select()
+      .from(receipts)
+      .where(and(eq(receipts.id, id), eq(receipts.household_id, householdId)))
+      .get();
+    const unscopedRow = scopedRow
+      ? undefined
+      : db.select().from(receipts).where(eq(receipts.id, id)).get();
+    return fetchOwned(scopedRow, unscopedRow);
+  }
+
+  function createReceipt(input: NewReceipt): ReceiptRecord {
+    const stamp = now();
+    const row: ReceiptRecord = {
+      lines_json: input.lines_json ?? '[]',
+      payload: input.payload ?? '{}',
+      year: input.year,
+      week_number: input.week_number,
+      total_ore: input.total_ore,
+      id: randomUUID(),
+      household_id: householdId,
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    validateReceiptData(row);
+    db.insert(receipts).values(row).run();
+    return row;
+  }
+
+  function updateReceipt(id: string, patch: UpdateReceipt): ReceiptRecord {
+    const existing = getReceiptById(id);
+    if (!existing) {
+      throw new Error(`Receipt not found: ${id}`);
+    }
+    const next: ReceiptRecord = {
+      ...existing,
+      year: patch.year ?? existing.year,
+      week_number: patch.week_number ?? existing.week_number,
+      total_ore: patch.total_ore ?? existing.total_ore,
+      lines_json: patch.lines_json ?? existing.lines_json,
+      payload: patch.payload ?? existing.payload,
+      household_id: householdId,
+      updated_at: now(),
+    };
+    validateReceiptData(next);
+    db.update(receipts)
+      .set({
+        year: next.year,
+        week_number: next.week_number,
+        total_ore: next.total_ore,
+        lines_json: next.lines_json,
+        payload: next.payload,
+        household_id: householdId,
+        updated_at: next.updated_at,
+      })
+      .where(and(eq(receipts.id, id), eq(receipts.household_id, householdId)))
+      .run();
+    return db
+      .select()
+      .from(receipts)
+      .where(and(eq(receipts.id, id), eq(receipts.household_id, householdId)))
+      .get() as ReceiptRecord;
+  }
+
+  function removeReceipt(id: string): boolean {
+    const existing = getReceiptById(id);
+    if (!existing) return false;
+    const result = db
+      .delete(receipts)
+      .where(and(eq(receipts.id, id), eq(receipts.household_id, householdId)))
+      .run();
+    return result.changes > 0;
+  }
+
   return {
     householdId,
 
@@ -858,6 +995,14 @@ export function withHousehold(householdId: string) {
       upsert: upsertOffer,
       remove: removeOffer,
       removeByIdentity: removeOfferByIdentity,
+    },
+
+    receipts: {
+      listByWeek: listReceiptsByWeek,
+      getById: getReceiptById,
+      create: createReceipt,
+      update: updateReceipt,
+      remove: removeReceipt,
     },
   };
 }

@@ -3,23 +3,18 @@
 // changed-plan warning with an explicit "Opdatér indkøbslisten" button.
 // Prices come from the household's own offers valid on the Danish today;
 // unknown or ambiguous prices stay visibly unknown, never 0 and never demo.
-// The receipt panel stays the clearly marked prototype example until #28.
+// The receipt panel is the household's own manual receipts (#28), stored
+// server-side for the selected household and ISO week.
 
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { DEPTS, PANTRY, STORES, round2, type StoreKey } from '../lib/gaffel-data';
-import { fmt } from '../lib/gaffel-state';
-import {
-  bonPaint,
-  chipFor,
-  exampleLines,
-  parseTotal,
-  type BonLine,
-} from '../lib/gaffel-shopping';
+import { DEPTS, PANTRY, STORES, type StoreKey } from '../lib/gaffel-data';
 import { formatOre } from '../lib/live-plan';
 import type { LiveFieldErrors, LiveShoppingLine, LiveWeekLoad } from '../lib/live-plan-store';
 import type { ShoppingActions } from '../lib/live-actions';
+import type { ReceiptView } from '../lib/manual-receipt';
+import { ManualReceipt } from './manual-receipt';
 
 function cssVars(obj: Record<string, string | number>): CSSProperties {
   return obj as CSSProperties;
@@ -87,9 +82,11 @@ function weekPath(householdId: string, year: number, week: number): string {
 
 export function ShoppingView({
   initial,
+  initialReceipts,
   actions,
 }: {
   initial: LiveWeekLoad;
+  initialReceipts: ReceiptView[];
   actions: ShoppingActions;
 }) {
   const [data, setData] = useState<LiveWeekLoad>(initial);
@@ -100,33 +97,13 @@ export function ShoppingView({
   const [refreshChecked, setRefreshChecked] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  const [bonPhase, setBonPhase] = useState<'idle' | 'work'>('idle');
-  const [bonLines, setBonLines] = useState<BonLine[]>([]);
-  const [bonTotal, setBonTotal] = useState(247);
-  const [totalInput, setTotalInput] = useState('247,00');
-  const [totalError, setTotalError] = useState(false);
-  const [scanChip, setScanChip] = useState<{ tone: string; text: string } | null>(null);
-  const [fileLabel, setFileLabel] = useState('');
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewName, setPreviewName] = useState('');
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanRun, setScanRun] = useState(0);
-  const [showResult, setShowResult] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const toastIdRef = useRef(0);
-  const scanTimerRef = useRef(0);
-  const objUrlRef = useRef<string | null>(null);
-  const reducedMotionRef = useRef(false);
 
   const shopping = data.shopping;
   const lines = shopping.lines;
   const itemLines = lines.filter((l) => l.kind === 'item');
   const extraLines = lines.filter((l) => l.kind === 'extra');
   const storeKey = (data.store as StoreKey) in STORES ? (data.store as StoreKey) : 'lidl';
-  const paint = bonPaint(bonLines);
-  const resultChip = chipFor(bonTotal, paint.sum);
   const basketSumText =
     shopping.checkedTotalOre == null ? 'Ukendt' : formatOre(shopping.checkedTotalOre);
   const totalText = shopping.totalOre == null ? 'Ukendt' : formatOre(shopping.totalOre);
@@ -164,24 +141,8 @@ export function ShoppingView({
   }
 
   useEffect(() => {
-    reducedMotionRef.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     document.documentElement.classList.add('js');
     document.documentElement.classList.add('is-ready');
-  }, []);
-
-  function clearPreviewObjectUrl() {
-    if (!objUrlRef.current) return;
-    try {
-      URL.revokeObjectURL(objUrlRef.current);
-    } catch {
-      /* already gone */
-    }
-    objUrlRef.current = null;
-  }
-
-  useEffect(() => {
-    window.clearTimeout(scanTimerRef.current);
-    clearPreviewObjectUrl();
   }, []);
 
   async function toggleChecked(identity: string, checked: boolean) {
@@ -302,65 +263,6 @@ export function ShoppingView({
 
   function toggleDept(key: string) {
     setClosed((prev) => ({ ...prev, [key]: !prev[key] }));
-  }
-
-  function startBon(file: File | null) {
-    window.clearTimeout(scanTimerRef.current);
-    clearPreviewObjectUrl();
-    setBonLines(exampleLines().map((l) => ({ ...l, disc: l.disc ? { ...l.disc } : null })));
-    setBonTotal(247);
-    setTotalInput('247,00');
-    setTotalError(false);
-    setBonPhase('work');
-    setShowResult(false);
-    setFileLabel(file ? file.name : 'Eksempel-bon · Lidl Silkeborg');
-    let url: string | null = null;
-    if (file && /^image\//.test(file.type)) {
-      try {
-        url = URL.createObjectURL(file);
-      } catch {
-        url = null;
-      }
-    }
-    objUrlRef.current = url;
-    setPreviewUrl(url);
-    setPreviewName(file ? file.name : '');
-    setScanChip({ tone: '', text: 'Scanner…' });
-    setScanRun((n) => n + 1);
-    const rm = reducedMotionRef.current;
-    setIsScanning(!rm);
-    scanTimerRef.current = window.setTimeout(
-      () => {
-        setIsScanning(false);
-        setShowResult(true);
-      },
-      rm ? 0 : 600,
-    );
-  }
-
-  function resetBon() {
-    window.clearTimeout(scanTimerRef.current);
-    clearPreviewObjectUrl();
-    setPreviewUrl(null);
-    setIsScanning(false);
-    setShowResult(false);
-    setBonPhase('idle');
-  }
-
-  function readTotal() {
-    const v = parseTotal(totalInput);
-    if (!isFinite(v) || v <= 0) {
-      setTotalError(true);
-      return;
-    }
-    setTotalError(false);
-    const rounded = round2(v);
-    setBonTotal(rounded);
-    setTotalInput(fmt(rounded));
-  }
-
-  function setLineTo(index: number, to: 'plan' | 'misc') {
-    setBonLines((prev) => prev.map((l, i) => (i === index ? { ...l, to } : l)));
   }
 
   function itemRow(line: LiveShoppingLine, index: number): ReactNode {
@@ -519,16 +421,6 @@ export function ShoppingView({
       </section>
     );
   }
-
-  const chipNode: ReactNode = showResult ? (
-    <span className="chip" data-tone={resultChip.tone}>
-      {resultChip.text}
-    </span>
-  ) : scanChip ? (
-    <span className="chip" data-tone={scanChip.tone || undefined}>
-      {scanChip.text}
-    </span>
-  ) : null;
 
   return (
     <>
@@ -725,209 +617,15 @@ export function ShoppingView({
           </div>
         </section>
 
-        <section className="receipt reveal" aria-labelledby="bonTitle">
-          <div className="od-stack">
-            <div className="receipt__meta">
-              <p className="label muted">Kvitteringsafstemning</p>
-              <a className="link receipt__back" href={`/?husstand=${encodeURIComponent(data.household.id)}&aar=${data.year}&uge=${data.week}`}>
-                Se ugens retter <ArrowIcon />
-              </a>
-            </div>
-            <h2 className="receipt__title" id="bonTitle">
-              Seneste bon
-            </h2>
-          </div>
-
-          <div id="bonIdle" className="od-stack" style={cssVars({ '--od-gap': '12px' })} hidden={bonPhase !== 'idle'}>
-            <button
-              type="button"
-              className={'drop' + (dragOver ? ' is-over' : '')}
-              id="drop"
-              onClick={() => fileInputRef.current?.click()}
-              onDragEnter={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOver(false);
-                const f = e.dataTransfer.files && e.dataTransfer.files[0];
-                if (f) startBon(f);
-              }}
-            >
-              <span className="od-field">
-                <span style={{ fontWeight: 500 }}>Slip din bon her, eller vælg en fil</span>
-                <span className="label muted">JPG, PNG eller PDF</span>
-              </span>
-            </button>
-            <input
-              ref={fileInputRef}
-              className="sr"
-              type="file"
-              id="file"
-              accept="image/*,application/pdf"
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={(e) => {
-                const f = e.target.files && e.target.files[0];
-                if (f) startBon(f);
-                e.target.value = '';
-              }}
-            />
-            <button type="button" className="link" id="demoBon" onClick={() => startBon(null)}>
-              Brug eksempel-bon fra Lidl <ArrowIcon />
-            </button>
-            <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
-              Ingen bon scannet endnu. Upload ugens kvittering for at se, hvor meget der gik til
-              madplanen. Eksempel-bonen er prototype-data (manuel rigtig bon kommer i #28).
-            </p>
-          </div>
-
-          <div id="bonWork" className="od-stack" style={cssVars({ '--od-gap': '24px' })} hidden={bonPhase !== 'work'}>
-            <div className={'scan' + (isScanning ? ' is-scanning' : '')} id="scan" key={scanRun}>
-              <div id="preview">
-                {previewUrl ? (
-                  <img src={previewUrl} alt={'Forhåndsvisning af ' + previewName} />
-                ) : (
-                  <div className="scan__paper" role="img" aria-label="Forhåndsvisning af bon">
-                    <i></i>
-                    <i></i>
-                    <i></i>
-                    <i></i>
-                    <i></i>
-                    <i></i>
-                    <i></i>
-                    <i></i>
-                  </div>
-                )}
-              </div>
-              <span className="scan__line" aria-hidden="true"></span>
-            </div>
-            <div className="receipt__status" aria-live="polite">
-              <p className="label muted od-truncate" id="bonFile">
-                {fileLabel}
-              </p>
-              <span id="bonChip">{chipNode}</span>
-            </div>
-
-            <div id="bonResult" className="od-stack" style={cssVars({ '--od-gap': '24px' })} hidden={!showResult}>
-              <div className="od-stack" style={cssVars({ '--od-gap': '12px' })}>
-                <div className="splitbar" role="img" id="splitBar" aria-label={paint.ariaLabel}>
-                  <i className="plan" style={{ flex: paint.planFlex }}></i>
-                  <i className="misc" style={{ flex: paint.miscFlex }}></i>
-                </div>
-                <div className="splitlegend">
-                  <div className="od-stat">
-                    <p className="label">
-                      Madplan · <span id="planPct">{paint.pct}</span> %
-                    </p>
-                    <p className="num">
-                      <span id="planSum">{fmt(paint.plan)}</span> kr
-                    </p>
-                  </div>
-                  <div className="od-stat">
-                    <p className="label">
-                      Diverse · <span id="miscPct">{paint.miscPct}</span> %
-                    </p>
-                    <p className="num">
-                      <span id="miscSum">{fmt(paint.misc)}</span> kr
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <p className="label muted" style={{ paddingBottom: 8 }}>
-                  Allokering · {bonLines.length} varelinjer
-                </p>
-                <p className="line__sub line__sub--sum" id="discSummary">
-                  {paint.summary}
-                </p>
-                <ul className="lines" id="lines">
-                  {bonLines.map((l, i) => (
-                    <li className="line" key={l.name + '-' + i} style={cssVars({ '--i': i })}>
-                      <div className="line__name">
-                        <span className="od-truncate">{l.name}</span>
-                        {l.disc ? (
-                          <span className="line__sub">
-                            Liste {fmt(l.disc.list)} kr · {l.disc.label} −{fmt(l.disc.amount)}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="seg" role="group" aria-label={'Fordel ' + l.name}>
-                        <button
-                          type="button"
-                          data-line={i}
-                          data-to="plan"
-                          aria-pressed={l.to === 'plan'}
-                          onClick={() => setLineTo(i, 'plan')}
-                        >
-                          Madplan
-                        </button>
-                        <button
-                          type="button"
-                          data-line={i}
-                          data-to="misc"
-                          aria-pressed={l.to === 'misc'}
-                          onClick={() => setLineTo(i, 'misc')}
-                        >
-                          Diverse
-                        </button>
-                      </div>
-                      <span className="num" style={{ textAlign: 'right' }}>
-                        {fmt(l.price)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="totalfield">
-                <label htmlFor="bonTotal" style={{ fontWeight: 500 }}>
-                  Total på bon (kr)
-                </label>
-                <input
-                  id="bonTotal"
-                  type="text"
-                  inputMode="decimal"
-                  value={totalInput}
-                  autoComplete="off"
-                  aria-describedby="bonTotalErr"
-                  aria-invalid={totalError || undefined}
-                  onChange={(e) => setTotalInput(e.target.value)}
-                  onBlur={readTotal}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      readTotal();
-                    }
-                  }}
-                />
-                <p className="err" id="bonTotalErr" hidden={!totalError}>
-                  Skriv et beløb med tal, fx 247,00.
-                </p>
-              </div>
-              <p className="muted" style={{ fontSize: 'var(--fs-small)' }}>
-                Demo (prototype): linjerne er eksempel-data for Lidl Silkeborg — en uploadet fil bliver
-                vist, men ikke aflæst. Manuel rigtig bon kommer i #28.
-              </p>
-              <button
-                type="button"
-                className="btn btn--line"
-                id="bonReset"
-                style={{ justifySelf: 'start', alignSelf: 'flex-start' }}
-                onClick={resetBon}
-              >
-                Scan en ny bon
-              </button>
-            </div>
-          </div>
-        </section>
+        <ManualReceipt
+          key={`${data.household.id}-${data.year}-${data.week}`}
+          householdId={data.household.id}
+          year={data.year}
+          week={data.week}
+          initialReceipts={initialReceipts}
+          saveReceipt={actions.saveReceipt}
+          onToast={toast}
+        />
       </div>
 
       <div className="toasts" role="status" aria-live="polite">
